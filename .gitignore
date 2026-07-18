@@ -1,0 +1,8 @@
+# clasp local dev artifacts (only relevant if you ever `clasp clone`/`clasp push`
+# this project instead of pasting into the Apps Script web editor).
+# .clasprc.json in particular holds OAuth tokens and must never be committed.
+.clasprc.json
+.clasp.json
+node_modules/
+
+.DS_Store
