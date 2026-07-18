@@ -702,3 +702,54 @@ function css_() {
 }
 
 
+/* ==========================================================================
+ * PART 3 - setup & maintenance
+ * ========================================================================== */
+
+/**
+ * Run this ONCE, by hand, after pasting the file in. Safe to re-run any time -
+ * for instance after editing TRIGGER_HOURS.
+ */
+function setupTriggers() {
+  // Only remove Iris's own triggers. If this project ever gains another
+  // scheduled function, blindly deleting every trigger would silently kill it.
+  var existing = ScriptApp.getProjectTriggers();
+  var removed = 0;
+  for (var i = 0; i < existing.length; i++) {
+    if (existing[i].getHandlerFunction() === 'buildBrief') {
+      ScriptApp.deleteTrigger(existing[i]);
+      removed++;
+    }
+  }
+
+  var tz = Session.getScriptTimeZone();
+  for (var h = 0; h < TRIGGER_HOURS.length; h++) {
+    ScriptApp.newTrigger('buildBrief')
+      .timeBased()
+      .atHour(TRIGGER_HOURS[h])
+      .everyDays(1)
+      .inTimezone(tz)
+      .create();
+  }
+
+  console.log('Iris: removed ' + removed + ' old trigger(s), installed ' +
+              TRIGGER_HOURS.length + ' at hours [' + TRIGGER_HOURS.join(', ') +
+              '] in ' + tz + '. Google fires these within about an hour of the ' +
+              'stated time - the header stamp always shows the real build time.');
+}
+
+
+/**
+ * Debug helper. Wipes the snapshot and the window pointer, so the next
+ * buildBrief() behaves exactly like a first run (everything in the last
+ * WINDOW_HOURS shows up as "new"). Does not touch your mail or labels.
+ */
+function resetBrief() {
+  var props = PropertiesService.getUserProperties();
+  props.deleteProperty(PROP_META);
+  props.deleteProperty(PROP_LAST_BUILD);
+  for (var i = 0; i < CATEGORIES.length; i++) {
+    props.deleteProperty(PROP_CAT_PREFIX + CATEGORIES[i].key);
+  }
+  console.log('Iris: snapshot cleared. Run buildBrief() to rebuild.');
+}
