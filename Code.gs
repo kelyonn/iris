@@ -568,3 +568,137 @@ function renderEmptyShell_() {
 }
 
 
+/**
+ * "2h ago". Computed HERE, at render time - deliberately not stored in the
+ * snapshot. If the builder baked in "2h ago", a page opened three hours after
+ * the build would still claim "2h ago" and quietly lie about how fresh the
+ * mail is. Storing epoch ms and deriving on render costs nothing and stays
+ * honest no matter when you open the page.
+ */
+function relativeTime_(ts, now) {
+  var secs = Math.max(0, Math.floor((now - ts) / 1000));
+  if (secs < 60) return 'just now';
+  var mins = Math.floor(secs / 60);
+  if (mins < 60) return mins + 'm ago';
+  var hrs = Math.floor(mins / 60);
+  if (hrs < 24) return hrs + 'h ago';
+  return Math.floor(hrs / 24) + 'd ago';
+}
+
+
+/**
+ * Subjects and sender names arrive from strangers running mass mailers. They
+ * are untrusted text and go straight into HTML, so every single interpolated
+ * value gets escaped. Not optional.
+ */
+function escapeHtml_(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+
+/** Tints the item count with the category accent, as plain text - no pill,
+ *  no background fill. */
+function badgeStyle_(accent) {
+  var hex = /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : '#888888';
+  return 'color:' + hex;
+}
+
+
+/** All styling, inline. No CDN, no webfont, no JS - the page is one document
+ *  that renders the instant it arrives. Separators between metadata fields
+ *  are drawn with a CSS dot (.sep), never a typed character, so the design
+ *  never depends on how a font happens to render a glyph. */
+function css_() {
+  return [
+    ':root{',
+      '--bg:#fbfbfa;--card:#ffffff;--ink:#131211;--ink-2:#55524c;--ink-3:#8b8780;',
+      '--line:rgba(19,18,17,0.09);--line-strong:rgba(19,18,17,0.16);',
+      '--shadow:0 1px 2px rgba(15,15,10,0.04);',
+    '}',
+    '@media (prefers-color-scheme:dark){:root{',
+      '--bg:#111110;--card:#1a1918;--ink:#f3f1ee;--ink-2:#a9a49c;--ink-3:#726d66;',
+      '--line:rgba(255,255,255,0.08);--line-strong:rgba(255,255,255,0.14);',
+      '--shadow:0 1px 2px rgba(0,0,0,0.3);',
+    '}}',
+
+    '*{box-sizing:border-box;margin:0;padding:0;min-width:0}',
+    'html{overflow-x:hidden}',
+    'body{',
+      'background:var(--bg);color:var(--ink);overflow-wrap:anywhere;',
+      'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;',
+      '-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;',
+      'font-feature-settings:"tnum" 1;line-height:1.5;',
+    '}',
+
+    /* min-width:0 above overrides the flex/grid default of min-width:auto,
+     * which is what lets a long sender name, subject, or snippet wrap
+     * instead of forcing the card (and the whole page) wider than the
+     * viewport. overflow-wrap:anywhere then wraps mid-word if one single
+     * unbroken token (a long URL, an ID) is still wider than the card. */
+
+    '.wrap{max-width:640px;margin:0 auto;padding:40px 20px 72px;overflow-x:hidden}',
+    '@media (min-width:700px){.wrap{padding:72px 24px 100px}}',
+
+    '.sep{',
+      'display:inline-block;width:3px;height:3px;border-radius:50%;',
+      'background:var(--ink-3);margin:0 9px;vertical-align:middle;opacity:0.8;',
+    '}',
+
+    /* Header */
+    '.hd{margin-bottom:48px}',
+    '.hd h1{font-size:30px;font-weight:600;letter-spacing:-0.02em;line-height:1.2}',
+    '@media (min-width:700px){.hd h1{font-size:34px}}',
+    '.hd-sub{margin-top:9px;font-size:13px;color:var(--ink-3);font-weight:450}',
+    '.stale{color:var(--ink-2)}',
+
+    /* Section */
+    '.sec{margin-bottom:40px}',
+    '.sec-hd{',
+      'display:flex;align-items:baseline;justify-content:space-between;',
+      'padding-bottom:10px;margin-bottom:16px;border-bottom:1px solid var(--line);',
+    '}',
+    '.sec h2{font-size:16px;font-weight:600;letter-spacing:-0.011em}',
+    '.count{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}',
+    '.divider{',
+      'font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.07em;',
+      'color:var(--ink-3);margin:18px 0 10px;',
+    '}',
+    '.sec-hd+.divider{margin-top:0}',
+
+    /* Card */
+    '.card{',
+      'background:var(--card);border-radius:10px;padding:16px 18px;margin-bottom:8px;',
+      'border:1px solid var(--line);box-shadow:var(--shadow);',
+      'transition:border-color .15s ease;',
+    '}',
+    '@media (hover:hover){.card:hover{border-color:var(--line-strong)}}',
+    /* Read mail fades back so unread pops without needing a badge. */
+    '.card-read{opacity:0.6}',
+    '.card-read .subj{font-weight:500}',
+
+    '.subj{',
+      'display:block;font-size:15px;font-weight:600;letter-spacing:-0.008em;',
+      'color:var(--ink);text-decoration:none;line-height:1.4;',
+    '}',
+    '@media (hover:hover){.subj:hover{text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line-strong)}}',
+    '.meta{margin-top:6px;font-size:12.5px;color:var(--ink-3)}',
+    '.snip{margin-top:10px;font-size:13.5px;color:var(--ink-2);line-height:1.55}',
+
+    /* Empty state - a reward, not an error. */
+    '.clear{padding:20px 0 4px}',
+    '.clear p{font-size:13.5px;color:var(--ink-3)}',
+    '.clear-hint{margin-top:6px;font-size:12.5px;opacity:0.85}',
+
+    '.ft{',
+      'text-align:center;font-size:11px;font-weight:500;letter-spacing:0.08em;',
+      'color:var(--ink-3);opacity:0.5;margin-top:16px;',
+    '}'
+  ].join('');
+}
+
+
