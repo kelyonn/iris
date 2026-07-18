@@ -203,3 +203,229 @@ var PROP_CAT_PREFIX = 'iris.cat.';       // + category key -> array of items
 var PROP_LAST_BUILD = 'iris.lastBuild';  // epoch ms of last successful build
 
 
+/* ==========================================================================
+ * PART 1 - buildBrief(): the scheduled builder.
+ * Searches Gmail, applies labels, windows the results, saves the snapshot.
+ * ========================================================================== */
+
+/**
+ * Runs on a trigger (and you can run it by hand any time). Everything slow
+ * happens here so that doGet() has nothing to do but read and render.
+ */
+function buildBrief() {
+  var props = PropertiesService.getUserProperties();
+  var now = Date.now();
+
+  // The rolling window floor. Nothing older than this appears in the brief.
+  var windowStart = now - WINDOW_HOURS * 60 * 60 * 1000;
+
+  // When was the last brief? On the very first run there's no value, so we
+  // pretend the last build was exactly one window ago - that way your first
+  // brief arrives populated with the last 24h rather than eerily empty.
+  var stored = props.getProperty(PROP_LAST_BUILD);
+  var lastBuild = stored ? Number(stored) : windowStart;
+
+  // Clamp the "new" boundary to the window floor. This matters when the script
+  // has been paused (or you were on vacation and triggers quietly failed):
+  // without the clamp, lastBuild could be 5 days back and "New since last
+  // brief" would dump 5 days of mail on you. With it, the window stays a true
+  // rolling 24h no matter how long the gap was.
+  var newSince = Math.max(lastBuild, windowStart);
+
+  var seenThreadIds = {};  // thread id -> true. Drives cross-category dedup.
+  var snapshotCats = {};
+  var counts = {};
+
+  for (var i = 0; i < CATEGORIES.length; i++) {
+    var cat = CATEGORIES[i];
+    var result = { newItems: [], earlierItems: [] };
+
+    try {
+      result = collectCategory_(cat, newSince, windowStart, seenThreadIds);
+    } catch (err) {
+      // One malformed query (or a label permission hiccup) shouldn't take the
+      // whole brief down. Log it, render that category empty, carry on.
+      console.error('Iris: category "' + cat.key + '" failed: ' + err);
+    }
+
+    snapshotCats[cat.key] = {
+      newItems: result.newItems,
+      earlierItems: result.earlierItems
+    };
+    counts[cat.key] = result.newItems.length + result.earlierItems.length;
+
+    console.log('Iris: ' + cat.title + ' - ' + result.newItems.length +
+                ' new, ' + result.earlierItems.length + ' earlier');
+  }
+
+  // --- Write the snapshot -------------------------------------------------
+  // Categories first, meta last. Meta is what doGet() checks to decide whether
+  // a brief exists at all, so writing it last means a partial failure renders
+  // as "no brief yet" rather than as a half-populated, misleading page.
+  for (var j = 0; j < CATEGORIES.length; j++) {
+    var k = CATEGORIES[j].key;
+    props.setProperty(PROP_CAT_PREFIX + k, JSON.stringify(snapshotCats[k]));
+  }
+
+  props.setProperty(PROP_META, JSON.stringify({
+    builtAt: now,
+    account: getAccountEmail_(),
+    counts: counts
+  }));
+
+  // Only now - after everything is safely written - do we advance the window.
+  // If any of the above threw, lastBuild stays put and the next run re-covers
+  // the same span. A failed build must never silently burn a window of mail.
+  props.setProperty(PROP_LAST_BUILD, String(now));
+
+  console.log('Iris: brief built at ' + new Date(now));
+}
+
+
+/**
+ * Searches one category, labels every match, and buckets the in-window threads
+ * into new / earlier.
+ *
+ * @param {Object} cat            a CATEGORIES entry
+ * @param {number} newSince       epoch ms; newer than this = "new"
+ * @param {number} windowStart    epoch ms; older than this = dropped
+ * @param {Object} seenThreadIds  mutated. Thread ids already claimed by an
+ *                                earlier category.
+ * @return {{newItems: Array, earlierItems: Array}}
+ */
+function collectCategory_(cat, newSince, windowStart, seenThreadIds) {
+  var threads = GmailApp.search(cat.query, 0, MAX_THREADS_PER_CATEGORY);
+
+  // --- Label everything that matched -------------------------------------
+  // Note this happens BEFORE any windowing, and independently of it. Labeling
+  // is about keeping the mailbox tidy; the brief is about what's recent. A
+  // thread from three days ago still deserves its label even though it will
+  // never appear on the page.
+  if (threads.length > 0) {
+    try {
+      var label = getOrCreateLabel_(cat.label);
+      // addToThreads is batched - one API call per 100 threads, versus one per
+      // thread with thread.addLabel(). On a busy category that's the difference
+      // between a fast build and a slow one.
+      for (var s = 0; s < threads.length; s += 100) {
+        label.addToThreads(threads.slice(s, s + 100));
+      }
+    } catch (labelErr) {
+      // Failing to label is annoying but survivable - still build the brief.
+      console.error('Iris: labeling "' + cat.label + '" failed: ' + labelErr);
+    }
+  }
+
+  // --- Window and bucket --------------------------------------------------
+  // getMessagesForThreads is the batched read: one call for all threads,
+  // instead of a round trip per thread.getMessages().
+  var messagesByThread = GmailApp.getMessagesForThreads(threads);
+
+  var newItems = [];
+  var earlierItems = [];
+
+  for (var t = 0; t < threads.length; t++) {
+    var thread = threads[t];
+    var id = thread.getId();
+
+    // Cross-category dedup, first-category-wins in CATEGORIES order. A mail
+    // that says both "hackathon" and "internship" gets BOTH Gmail labels (that
+    // already happened above) but appears as exactly one card, in whichever
+    // category is listed first. Without this you'd read the same item twice
+    // and the counts would lie.
+    if (seenThreadIds[id]) continue;
+
+    var msgs = messagesByThread[t];
+    if (!msgs || msgs.length === 0) continue;
+
+    // Judge the thread by its newest message. A long recruiter thread that got
+    // a reply an hour ago is fresh news, even if it started last week.
+    var msg = msgs[msgs.length - 1];
+    var ts = msg.getDate().getTime();
+
+    if (ts <= windowStart) continue;  // older than the rolling window: drop
+
+    seenThreadIds[id] = true;
+
+    var item = {
+      subject: truncate_(msg.getSubject() || '(no subject)', 120),
+      sender: parseSender_(msg.getFrom()),
+      ts: ts,                       // epoch ms - see doGet on why not a string
+      snippet: makeSnippet_(msg),
+      unread: msg.isUnread(),
+      url: thread.getPermalink()    // deep link straight to the thread in Gmail
+    };
+
+    if (ts > newSince) {
+      newItems.push(item);
+    } else {
+      earlierItems.push(item);
+    }
+  }
+
+  // Newest first, then cap. Sorting before capping matters - otherwise the cap
+  // would keep whatever order Gmail happened to return.
+  newItems.sort(byTsDesc_);
+  earlierItems.sort(byTsDesc_);
+
+  return {
+    newItems: newItems.slice(0, MAX_ITEMS_PER_CATEGORY),
+    earlierItems: earlierItems.slice(0, MAX_ITEMS_PER_CATEGORY)
+  };
+}
+
+
+function byTsDesc_(a, b) {
+  return b.ts - a.ts;
+}
+
+
+/** Gets a label, creating it (and any parent) if needed. "Auto/Hackathons"
+ *  creates a nested label under an "Auto" folder. */
+function getOrCreateLabel_(name) {
+  var label = GmailApp.getUserLabelByName(name);
+  return label ? label : GmailApp.createLabel(name);
+}
+
+
+/** "Devfolio <hi@devfolio.co>" -> "Devfolio". Bare addresses pass through. */
+function parseSender_(from) {
+  if (!from) return 'Unknown sender';
+  var match = from.match(/^\s*"?([^"<]*?)"?\s*<.+>\s*$/);
+  var name = match && match[1] ? match[1].trim() : '';
+  return truncate_(name || from.replace(/[<>]/g, '').trim(), 60);
+}
+
+
+/** A short, single-line preview of the message body. */
+function makeSnippet_(msg) {
+  var body = '';
+  try {
+    body = msg.getPlainBody() || '';
+  } catch (e) {
+    // Some messages (odd encodings, HTML-only with broken parts) throw here.
+    // A missing snippet is a fine outcome; a failed build is not.
+    return '';
+  }
+  // Collapse all whitespace runs - plain bodies are full of hard newlines and
+  // padding that would otherwise render as a ragged mess inside the card.
+  var flat = body.replace(/\s+/g, ' ').trim();
+  return truncate_(flat, SNIPPET_LEN);
+}
+
+
+function truncate_(str, max) {
+  if (!str) return '';
+  return str.length <= max ? str : str.slice(0, max - 1).trim() + '...';
+}
+
+
+function getAccountEmail_() {
+  try {
+    return Session.getEffectiveUser().getEmail() || 'this account';
+  } catch (e) {
+    return 'this account';
+  }
+}
+
+
