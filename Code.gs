@@ -497,3 +497,74 @@ function renderPage_(meta, sections) {
     '</div>';
 }
 
+
+function renderSection_(cat, data, now) {
+  var newItems = data.newItems || [];
+  var earlierItems = data.earlierItems || [];
+  var total = newItems.length + earlierItems.length;
+
+  var inner;
+  if (total === 0) {
+    inner = '<div class="clear"><p>All clear</p></div>';
+  } else {
+    inner = '';
+    if (newItems.length > 0) {
+      inner += '<div class="divider">New since last brief</div>';
+      inner += renderItems_(newItems, now);
+    }
+    if (earlierItems.length > 0) {
+      inner += '<div class="divider">Earlier</div>';
+      inner += renderItems_(earlierItems, now);
+    }
+  }
+
+  return '<section class="sec">' +
+    '<div class="sec-hd">' +
+      '<h2>' + escapeHtml_(cat.title) + '</h2>' +
+      '<span class="count" style="' + badgeStyle_(cat.accent) + '">' + total + '</span>' +
+    '</div>' +
+    inner +
+  '</section>';
+}
+
+
+function renderItems_(items, now) {
+  var out = '';
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    var cls = 'card' + (it.unread ? '' : ' card-read');
+
+    out += '<article class="' + cls + '">' +
+      '<a class="subj" href="' + escapeHtml_(it.url) + '" target="_blank" rel="noopener">' +
+        escapeHtml_(it.subject) +
+      '</a>' +
+      '<div class="meta">' +
+        escapeHtml_(it.sender) +
+        '<span class="sep"></span>' +
+        escapeHtml_(relativeTime_(it.ts, now)) +
+      '</div>' +
+      (it.snippet ? '<p class="snip">' + escapeHtml_(it.snippet) + '</p>' : '') +
+    '</article>';
+  }
+  return out;
+}
+
+
+/** Shown before the very first buildBrief() has run. */
+function renderEmptyShell_() {
+  return '<style>' + css_() + '</style>' +
+    '<div class="wrap">' +
+      '<header class="hd">' +
+        '<h1>Daily Brief</h1>' +
+        '<p class="hd-sub">' + escapeHtml_(getAccountEmail_()) + '</p>' +
+      '</header>' +
+      '<section class="sec">' +
+        '<div class="clear">' +
+          '<p>No brief yet</p>' +
+          '<p class="clear-hint">Run buildBrief() once in the Apps Script editor to populate this page.</p>' +
+        '</div>' +
+      '</section>' +
+    '</div>';
+}
+
+
