@@ -429,3 +429,71 @@ function getAccountEmail_() {
 }
 
 
+/* ==========================================================================
+ * PART 2 - doGet(): the web app.
+ *
+ * Reads the snapshot. Renders HTML. Touches Gmail exactly zero times - that's
+ * what makes the page load instantly instead of taking several seconds while
+ * Gmail is searched live.
+ * ========================================================================== */
+
+function doGet() {
+  var props = PropertiesService.getUserProperties();
+  var metaRaw = props.getProperty(PROP_META);
+
+  var html;
+  if (!metaRaw) {
+    html = renderEmptyShell_();
+  } else {
+    var meta = JSON.parse(metaRaw);
+    var sections = [];
+    for (var i = 0; i < CATEGORIES.length; i++) {
+      var cat = CATEGORIES[i];
+      var raw = props.getProperty(PROP_CAT_PREFIX + cat.key);
+      var data = raw ? JSON.parse(raw) : { newItems: [], earlierItems: [] };
+      sections.push({ cat: cat, data: data });
+    }
+    html = renderPage_(meta, sections);
+  }
+
+  // Apps Script serves web apps inside an iframe, and <meta> tags written into
+  // the HTML string are stripped - they will NOT work. The viewport tag has to
+  // go through this API or the phone layout silently breaks and you get a
+  // zoomed-out desktop page on a 6" screen. Note: 'viewport' is the only meta
+  // tag name addMetaTag() actually accepts - anything else throws at runtime.
+  return HtmlService.createHtmlOutput(html)
+    .setTitle('Iris - Daily Brief')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover');
+}
+
+
+function renderPage_(meta, sections) {
+  var now = Date.now();
+  var tz = Session.getScriptTimeZone();
+  var builtAt = new Date(meta.builtAt);
+  var stamp = Utilities.formatDate(builtAt, tz, 'h:mm a');
+  var isStale = (now - meta.builtAt) > STALE_AFTER_HOURS * 60 * 60 * 1000;
+
+  var body = '';
+  for (var i = 0; i < sections.length; i++) {
+    body += renderSection_(sections[i].cat, sections[i].data, now);
+  }
+
+  return '<style>' + css_() + '</style>' +
+    '<div class="wrap">' +
+      '<header class="hd">' +
+        '<h1>Daily Brief</h1>' +
+        '<p class="hd-sub">' +
+          escapeHtml_(meta.account) +
+          '<span class="sep"></span>' +
+          '<span' + (isStale ? ' class="stale"' : '') + '>Updated ' +
+            escapeHtml_(stamp) +
+            (isStale ? ' (stale)' : '') +
+          '</span>' +
+        '</p>' +
+      '</header>' +
+      body +
+      '<footer class="ft">Iris</footer>' +
+    '</div>';
+}
+
