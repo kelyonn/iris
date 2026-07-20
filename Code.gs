@@ -188,6 +188,33 @@ var MAX_THREADS_PER_CATEGORY = 100;
  *  so a silently-broken trigger is visible instead of confusing. */
 var STALE_AFTER_HOURS = 7;
 
+/**
+ * The hero image behind the headline. doGet() picks one at random on every
+ * render - no client-side JS, no stored state, just a fresh pick per page
+ * load, so reloading the page is itself how you cycle the art.
+ *
+ * Every entry is a real, verified public-domain painting served straight
+ * from Wikimedia Commons via Special:FilePath - the same direct-image-link
+ * mechanism Wikipedia itself uses, so there's no separate image host to
+ * keep alive. Add a fourth (or fortieth) by appending one object; `file` is
+ * the exact Commons file name (check it resolves at
+ * commons.wikimedia.org/wiki/Special:FilePath/<file> before adding it).
+ *
+ * This is the one deliberate exception to "no external requests" - a full
+ * painting is a real network fetch, so the hero loads a beat after the
+ * text. Everything else on the page still renders instantly from the
+ * snapshot.
+ */
+var HERO_PAINTINGS = [
+  { file: 'Frederic_Edwin_Church_-_Twilight_in_the_Wilderness.jpg', title: 'Twilight in the Wilderness', artist: 'Frederic Edwin Church', year: '1860' },
+  { file: 'The_Icebergs_(Frederic_Edwin_Church),_1861_(color).jpg', title: 'The Icebergs', artist: 'Frederic Edwin Church', year: '1861' },
+  { file: 'Caspar_David_Friedrich_-_Wanderer_above_the_Sea_of_Fog.jpeg', title: 'Wanderer above the Sea of Fog', artist: 'Caspar David Friedrich', year: '1818' },
+  { file: 'The_Fighting_Temeraire,_JMW_Turner,_National_Gallery.jpg', title: 'The Fighting Temeraire', artist: 'J. M. W. Turner', year: '1839' },
+  { file: 'Cole_Thomas_The_Oxbow_(The_Connecticut_River_near_Northampton_1836).jpg', title: 'The Oxbow', artist: 'Thomas Cole', year: '1836' },
+  { file: 'Albert_Bierstadt_-_Among_the_Sierra_Nevada,_California_-_Google_Art_Project.jpg', title: 'Among the Sierra Nevada, California', artist: 'Albert Bierstadt', year: '1868' },
+  { file: 'Thomas_Moran_-_Grand_Canyon_of_the_Yellowstone_-_Smithsonian.jpg', title: 'Grand Canyon of the Yellowstone', artist: 'Thomas Moran', year: '1872' }
+];
+
 
 /* ==========================================================================
  * STORAGE KEYS
@@ -467,12 +494,43 @@ function doGet() {
 }
 
 
+/** Picks tonight's (well, this render's) hero painting. Genuinely random on
+ *  every call - reloading the page is how you see a different one. */
+function pickHeroPainting_() {
+  return HERO_PAINTINGS[Math.floor(Math.random() * HERO_PAINTINGS.length)];
+}
+
+
+/** Wikimedia Commons' direct-image-link endpoint. Same mechanism Wikipedia
+ *  itself uses to embed File: pages, so it's as stable a hotlink as exists. */
+function heroImageUrl_(file) {
+  return 'https://commons.wikimedia.org/wiki/Special:FilePath/' + file;
+}
+
+
+/** "Hackathons, Events & Placements" - a natural-language join of the
+ *  category titles for the hero headline. Always all of them, regardless of
+ *  which currently have items; this is what Iris covers, not a summary of
+ *  today's mail. */
+function joinTitles_(cats) {
+  var titles = [];
+  for (var i = 0; i < cats.length; i++) titles.push(cats[i].title);
+  if (titles.length === 0) return '';
+  if (titles.length === 1) return titles[0];
+  if (titles.length === 2) return titles[0] + ' &amp; ' + titles[1];
+  return titles.slice(0, -1).join(', ') + ' &amp; ' + titles[titles.length - 1];
+}
+
+
 function renderPage_(meta, sections) {
   var now = Date.now();
   var tz = Session.getScriptTimeZone();
   var builtAt = new Date(meta.builtAt);
   var stamp = Utilities.formatDate(builtAt, tz, 'h:mm a');
+  var dateLabel = Utilities.formatDate(builtAt, tz, 'd MMM yyyy').toUpperCase();
   var isStale = (now - meta.builtAt) > STALE_AFTER_HOURS * 60 * 60 * 1000;
+  var painting = pickHeroPainting_();
+  var credit = painting.title + ', ' + painting.artist + ', ' + painting.year + ' - public domain';
 
   var body = '';
   for (var i = 0; i < sections.length; i++) {
@@ -481,19 +539,21 @@ function renderPage_(meta, sections) {
 
   return '<style>' + css_() + '</style>' +
     '<div class="wrap">' +
-      '<header class="hd">' +
-        '<h1>Daily Brief</h1>' +
-        '<p class="hd-sub">' +
-          escapeHtml_(meta.account) +
-          '<span class="sep"></span>' +
-          '<span' + (isStale ? ' class="stale"' : '') + '>Updated ' +
-            escapeHtml_(stamp) +
-            (isStale ? ' (stale)' : '') +
-          '</span>' +
-        '</p>' +
-      '</header>' +
+      '<p class="eyebrow">Your Daily Brief</p>' +
+      '<div class="hero-row">' +
+        '<span class="side-label">' + escapeHtml_(dateLabel) + '</span>' +
+        '<div class="hero">' +
+          '<img class="hero-img" src="' + escapeHtml_(heroImageUrl_(painting.file)) + '" alt="' + escapeHtml_(credit) + '">' +
+          '<span class="hero-credit">' + escapeHtml_(credit) + '</span>' +
+          '<div class="hero-overlay">' +
+            '<h1>' + joinTitles_(CATEGORIES) + '</h1>' +
+          '</div>' +
+        '</div>' +
+        '<span class="side-label">' + escapeHtml_(stamp) + '</span>' +
+      '</div>' +
+      (isStale ? '<p class="stale-note">Stale - has not rebuilt in over ' + STALE_AFTER_HOURS + 'h</p>' : '') +
       body +
-      '<footer class="ft">Iris</footer>' +
+      '<p class="ft">Iris &middot; ' + escapeHtml_(meta.account) + '</p>' +
     '</div>';
 }
 
@@ -507,20 +567,21 @@ function renderSection_(cat, data, now) {
   if (total === 0) {
     inner = '<div class="clear"><p>All clear</p></div>';
   } else {
+    var counter = { n: 0 };
     inner = '';
     if (newItems.length > 0) {
-      inner += '<div class="divider">New since last brief</div>';
-      inner += renderItems_(newItems, now);
+      inner += renderItems_(newItems, now, counter);
     }
     if (earlierItems.length > 0) {
       inner += '<div class="divider">Earlier</div>';
-      inner += renderItems_(earlierItems, now);
+      inner += renderItems_(earlierItems, now, counter);
     }
   }
 
   return '<section class="sec">' +
     '<div class="sec-hd">' +
       '<h2>' + escapeHtml_(cat.title) + '</h2>' +
+      '<span class="rule"></span>' +
       '<span class="count" style="' + badgeStyle_(cat.accent) + '">' + total + '</span>' +
     '</div>' +
     inner +
@@ -528,22 +589,27 @@ function renderSection_(cat, data, now) {
 }
 
 
-function renderItems_(items, now) {
+function renderItems_(items, now, counter) {
   var out = '';
   for (var i = 0; i < items.length; i++) {
+    counter.n++;
     var it = items[i];
+    var num = (counter.n < 10 ? '0' : '') + counter.n;
     var cls = 'card' + (it.unread ? '' : ' card-read');
 
     out += '<article class="' + cls + '">' +
-      '<a class="subj" href="' + escapeHtml_(it.url) + '" target="_blank" rel="noopener">' +
-        escapeHtml_(it.subject) +
-      '</a>' +
-      '<div class="meta">' +
-        escapeHtml_(it.sender) +
-        '<span class="sep"></span>' +
-        escapeHtml_(relativeTime_(it.ts, now)) +
+      '<span class="num">' + num + '</span>' +
+      '<div class="card-body">' +
+        '<a class="subj" href="' + escapeHtml_(it.url) + '" target="_blank" rel="noopener">' +
+          escapeHtml_(it.subject) +
+        '</a>' +
+        '<div class="meta">' +
+          escapeHtml_(it.sender) +
+          '<span class="sep"></span>' +
+          escapeHtml_(relativeTime_(it.ts, now)) +
+        '</div>' +
+        (it.snippet ? '<p class="snip">' + escapeHtml_(it.snippet) + '</p>' : '') +
       '</div>' +
-      (it.snippet ? '<p class="snip">' + escapeHtml_(it.snippet) + '</p>' : '') +
     '</article>';
   }
   return out;
@@ -554,16 +620,13 @@ function renderItems_(items, now) {
 function renderEmptyShell_() {
   return '<style>' + css_() + '</style>' +
     '<div class="wrap">' +
-      '<header class="hd">' +
-        '<h1>Daily Brief</h1>' +
-        '<p class="hd-sub">' + escapeHtml_(getAccountEmail_()) + '</p>' +
-      '</header>' +
-      '<section class="sec">' +
-        '<div class="clear">' +
-          '<p>No brief yet</p>' +
-          '<p class="clear-hint">Run buildBrief() once in the Apps Script editor to populate this page.</p>' +
-        '</div>' +
-      '</section>' +
+      '<p class="eyebrow">Your Daily Brief</p>' +
+      '<h1 class="empty-h1">Daily Brief</h1>' +
+      '<div class="clear">' +
+        '<p>No brief yet</p>' +
+        '<p class="clear-hint">Run buildBrief() once in the Apps Script editor to populate this page.</p>' +
+      '</div>' +
+      '<p class="ft">Iris &middot; ' + escapeHtml_(getAccountEmail_()) + '</p>' +
     '</div>';
 }
 
@@ -609,94 +672,135 @@ function badgeStyle_(accent) {
 }
 
 
-/** All styling, inline. No CDN, no webfont, no JS - the page is one document
- *  that renders the instant it arrives. Separators between metadata fields
- *  are drawn with a CSS dot (.sep), never a typed character, so the design
- *  never depends on how a font happens to render a glyph. */
+/**
+ * All styling, inline. No CDN dependency for layout or icons, no client JS -
+ * the page still renders from the snapshot alone. Two deliberate exceptions:
+ * the hero painting (a real Wikimedia image fetch) and this @import for the
+ * two display faces (Archivo / Instrument Serif) the editorial look needs -
+ * system fonts can't reproduce the italic-serif-as-accent-type treatment.
+ * Both fail gracefully: a slow font or image load never blocks the text
+ * underneath from being legible immediately.
+ */
 function css_() {
   return [
+    '@import url(\'https://fonts.googleapis.com/css2?family=Archivo:ital,wght@0,500;0,600;0,700;0,800;1,600&family=Instrument+Serif:ital@0;1&display=swap\');',
+
     ':root{',
-      '--bg:#fbfbfa;--card:#ffffff;--ink:#131211;--ink-2:#55524c;--ink-3:#8b8780;',
-      '--line:rgba(19,18,17,0.09);--line-strong:rgba(19,18,17,0.16);',
-      '--shadow:0 1px 2px rgba(15,15,10,0.04);',
+      '--bg:#e8e6e1;--card:#f7f4ee;--ink:#131211;--ink-2:#57534a;--ink-3:#a39683;',
+      '--line:rgba(19,18,17,0.12);--shadow:0 20px 50px rgba(20,18,14,0.15);',
     '}',
     '@media (prefers-color-scheme:dark){:root{',
-      '--bg:#111110;--card:#1a1918;--ink:#f3f1ee;--ink-2:#a9a49c;--ink-3:#726d66;',
-      '--line:rgba(255,255,255,0.08);--line-strong:rgba(255,255,255,0.14);',
-      '--shadow:0 1px 2px rgba(0,0,0,0.3);',
+      '--bg:#15130f;--card:#211d17;--ink:#f3ede0;--ink-2:#c9bda3;--ink-3:#8f8570;',
+      '--line:rgba(255,255,255,0.1);--shadow:0 20px 50px rgba(0,0,0,0.4);',
     '}}',
 
     '*{box-sizing:border-box;margin:0;padding:0;min-width:0}',
     'html{overflow-x:hidden}',
     'body{',
       'background:var(--bg);color:var(--ink);overflow-wrap:anywhere;',
-      'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;',
+      'font-family:\'Archivo\',-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;',
       '-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;',
       'font-feature-settings:"tnum" 1;line-height:1.5;',
     '}',
 
-    /* min-width:0 above overrides the flex/grid default of min-width:auto,
-     * which is what lets a long sender name, subject, or snippet wrap
-     * instead of forcing the card (and the whole page) wider than the
-     * viewport. overflow-wrap:anywhere then wraps mid-word if one single
-     * unbroken token (a long URL, an ID) is still wider than the card. */
+    /* min-width:0 overrides the flex/grid default of min-width:auto, which is
+     * what lets a long sender name, subject, or snippet wrap instead of
+     * forcing the page wider than the viewport; overflow-wrap:anywhere then
+     * wraps mid-word if one single unbroken token is still too wide. */
 
-    '.wrap{max-width:640px;margin:0 auto;padding:40px 20px 72px;overflow-x:hidden}',
-    '@media (min-width:700px){.wrap{padding:72px 24px 100px}}',
+    '.wrap{max-width:680px;margin:0 auto;padding:36px 20px 64px;overflow-x:hidden}',
+    '@media (min-width:740px){.wrap{',
+      'background:var(--card);border-radius:6px;box-shadow:var(--shadow);',
+      'margin:48px auto;padding:44px 48px 56px;',
+    '}}',
+
+    '.eyebrow{',
+      'text-align:center;font-size:11px;font-weight:700;letter-spacing:0.12em;',
+      'text-transform:uppercase;color:var(--ink-3);margin-bottom:20px;',
+    '}',
+
+    /* Hero */
+    '.hero-row{display:grid;grid-template-columns:24px 1fr 24px;align-items:center;gap:10px}',
+    '@media (min-width:520px){.hero-row{grid-template-columns:40px 1fr 40px;gap:16px}}',
+    '.side-label{',
+      'writing-mode:vertical-rl;font-family:\'Archivo\',sans-serif;font-weight:800;',
+      'font-size:12px;letter-spacing:0.03em;color:var(--ink);justify-self:center;',
+      'white-space:nowrap;',
+    '}',
+    '@media (min-width:520px){.side-label{font-size:15px}}',
+    '.hero{position:relative;border-radius:4px;overflow:hidden;width:100%;height:220px;background:var(--line)}',
+    '@media (min-width:520px){.hero{height:300px}}',
+    '@media (min-width:740px){.hero{height:340px}}',
+    '.hero-img{width:100%;height:100%;object-fit:cover;display:block}',
+    '.hero-credit{',
+      'position:absolute;left:10px;bottom:8px;font-size:10px;color:rgba(255,255,255,0.75);',
+      'text-shadow:0 1px 3px rgba(0,0,0,0.6);',
+    '}',
+    '.hero-overlay{',
+      'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;',
+      'pointer-events:none;padding:0 16px;',
+    '}',
+    '.hero-overlay h1{',
+      'font-family:\'Instrument Serif\',Georgia,serif;font-style:italic;font-weight:400;',
+      'font-size:26px;color:#f4c542;text-shadow:0 2px 18px rgba(0,0,0,0.4);',
+      'text-align:center;line-height:1.1;',
+    '}',
+    '@media (min-width:520px){.hero-overlay h1{font-size:38px}}',
+    '@media (min-width:740px){.hero-overlay h1{font-size:50px}}',
+
+    '.stale-note{',
+      'text-align:center;font-size:11.5px;color:var(--ink-3);margin-top:12px;',
+    '}',
 
     '.sep{',
       'display:inline-block;width:3px;height:3px;border-radius:50%;',
-      'background:var(--ink-3);margin:0 9px;vertical-align:middle;opacity:0.8;',
+      'background:var(--ink-3);margin:0 8px;vertical-align:middle;opacity:0.8;',
     '}',
-
-    /* Header */
-    '.hd{margin-bottom:48px}',
-    '.hd h1{font-size:30px;font-weight:600;letter-spacing:-0.02em;line-height:1.2}',
-    '@media (min-width:700px){.hd h1{font-size:34px}}',
-    '.hd-sub{margin-top:9px;font-size:13px;color:var(--ink-3);font-weight:450}',
-    '.stale{color:var(--ink-2)}',
 
     /* Section */
-    '.sec{margin-bottom:40px}',
-    '.sec-hd{',
-      'display:flex;align-items:baseline;justify-content:space-between;',
-      'padding-bottom:10px;margin-bottom:16px;border-bottom:1px solid var(--line);',
+    '.sec{margin-top:40px}',
+    '.sec-hd{display:flex;align-items:baseline;gap:12px;margin-bottom:18px}',
+    '.sec h2{',
+      'font-family:\'Instrument Serif\',Georgia,serif;font-style:italic;font-weight:400;',
+      'font-size:22px;color:var(--ink);white-space:nowrap;',
     '}',
-    '.sec h2{font-size:16px;font-weight:600;letter-spacing:-0.011em}',
-    '.count{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}',
+    '@media (min-width:520px){.sec h2{font-size:26px}}',
+    '.rule{height:1px;flex:1;background:var(--line)}',
+    '.count{font-size:13px;font-weight:800;font-family:\'Archivo\',sans-serif;font-variant-numeric:tabular-nums}',
     '.divider{',
-      'font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.07em;',
-      'color:var(--ink-3);margin:18px 0 10px;',
+      'font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;',
+      'color:var(--ink-3);margin:22px 0 12px;',
     '}',
-    '.sec-hd+.divider{margin-top:0}',
 
-    /* Card */
-    '.card{',
-      'background:var(--card);border-radius:10px;padding:16px 18px;margin-bottom:8px;',
-      'border:1px solid var(--line);box-shadow:var(--shadow);',
-      'transition:border-color .15s ease;',
-    '}',
-    '@media (hover:hover){.card:hover{border-color:var(--line-strong)}}',
-    /* Read mail fades back so unread pops without needing a badge. */
+    /* Item */
+    '.card{display:grid;grid-template-columns:24px 1fr;gap:12px;padding:16px 0;border-top:1px solid var(--line)}',
+    '@media (min-width:520px){.card{grid-template-columns:28px 1fr;gap:14px}}',
+    '.card:first-of-type{border-top:2px solid var(--ink)}',
     '.card-read{opacity:0.6}',
-    '.card-read .subj{font-weight:500}',
-
-    '.subj{',
-      'display:block;font-size:15px;font-weight:600;letter-spacing:-0.008em;',
-      'color:var(--ink);text-decoration:none;line-height:1.4;',
+    '.num{',
+      'font-family:\'Archivo\',sans-serif;font-weight:700;font-size:12px;',
+      'color:var(--ink-3);padding-top:2px;',
     '}',
-    '@media (hover:hover){.subj:hover{text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line-strong)}}',
-    '.meta{margin-top:6px;font-size:12.5px;color:var(--ink-3)}',
-    '.snip{margin-top:10px;font-size:13.5px;color:var(--ink-2);line-height:1.55}',
+    '.subj{',
+      'display:block;font-family:\'Archivo\',sans-serif;font-weight:700;font-size:16px;',
+      'letter-spacing:-0.008em;line-height:1.35;color:var(--ink);text-decoration:none;',
+    '}',
+    '@media (hover:hover){.subj:hover{text-decoration:underline;text-underline-offset:3px}}',
+    '.meta{margin-top:7px;font-size:12px;color:var(--ink-3);font-weight:600}',
+    '.snip{margin-top:8px;font-size:13.5px;color:var(--ink-2);line-height:1.6}',
 
-    /* Empty state - a reward, not an error. */
+    /* Empty state */
     '.clear{padding:20px 0 4px}',
     '.clear p{font-size:13.5px;color:var(--ink-3)}',
     '.clear-hint{margin-top:6px;font-size:12.5px;opacity:0.85}',
+    '.empty-h1{',
+      'font-family:\'Archivo\',sans-serif;font-weight:800;font-size:32px;',
+      'letter-spacing:-0.02em;color:var(--ink);margin-bottom:24px;',
+    '}',
 
     '.ft{',
-      'text-align:center;font-size:11px;font-weight:500;letter-spacing:0.08em;',
-      'color:var(--ink-3);opacity:0.5;margin-top:16px;',
+      'text-align:center;margin-top:48px;font-family:\'Instrument Serif\',Georgia,serif;',
+      'font-style:italic;font-size:14px;color:var(--ink-3);',
     '}'
   ].join('');
 }
