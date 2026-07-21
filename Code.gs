@@ -159,13 +159,6 @@ var CATEGORIES = [
   }
 ];
 
-/** Hours (local, 24h clock) to run buildBrief. Google fires time-based
- *  triggers within roughly a one-hour window of the hour you name - a 10am
- *  trigger might actually run at 10:47. That's approximate by design and the
- *  rolling window handles it fine; the page always stamps the real build time
- *  so you can see exactly how fresh the brief is. */
-var TRIGGER_HOURS = [10, 14, 18, 22];
-
 /** The brief covers a rolling window this many hours wide. Anything older than
  *  this drops off entirely. 24 means the 10am brief still shows you last
  *  night's mail - nothing silently vanishes across the overnight gap. */
@@ -189,21 +182,20 @@ var MAX_THREADS_PER_CATEGORY = 100;
 var STALE_AFTER_HOURS = 7;
 
 /**
- * The hero image behind the headline. doGet() picks one at random on every
- * render - no client-side JS, no stored state, just a fresh pick per page
- * load, so reloading the page is itself how you cycle the art.
+ * The hero image behind the headline. buildBrief() picks one at random on
+ * every build and caches it into your Drive (see resolveHeroForBuild_) -
+ * NOT hotlinked from Wikimedia directly. That's a deliberate fix, not a
+ * style choice: doGet() rendering an <img src="wikimedia URL..."> would
+ * mean every visitor's own network has to reach Wikimedia, and plenty of
+ * networks (school, corporate, some countries) block it outright. Fetching
+ * once here on Google's own servers and re-serving from Drive means the
+ * hero loads regardless of the viewer's network - and doGet() still never
+ * makes a network call of its own, so the "loads instantly" invariant holds.
  *
- * Every entry is a real, verified public-domain painting served straight
- * from Wikimedia Commons via Special:FilePath - the same direct-image-link
- * mechanism Wikipedia itself uses, so there's no separate image host to
- * keep alive. Add a fourth (or fortieth) by appending one object; `file` is
- * the exact Commons file name (check it resolves at
- * commons.wikimedia.org/wiki/Special:FilePath/<file> before adding it).
- *
- * This is the one deliberate exception to "no external requests" - a full
- * painting is a real network fetch, so the hero loads a beat after the
- * text. Everything else on the page still renders instantly from the
- * snapshot.
+ * Every entry is a real, verified public-domain painting, identified by its
+ * Wikimedia Commons file name (the exact name Special:FilePath resolves -
+ * check commons.wikimedia.org/wiki/Special:FilePath/<file> before adding a
+ * new one). Add a fourth (or fortieth) by appending one object.
  */
 var HERO_PAINTINGS = [
   { file: 'Frederic_Edwin_Church_-_Twilight_in_the_Wilderness.jpg', title: 'Twilight in the Wilderness', artist: 'Frederic Edwin Church', year: '1860' },
@@ -225,9 +217,10 @@ var HERO_PAINTINGS = [
  * around 5KB, with no chunking machinery to maintain.
  * ========================================================================== */
 
-var PROP_META      = 'iris.meta';        // { builtAt, account, counts }
+var PROP_META      = 'iris.meta';        // { builtAt, account, counts, hero }
 var PROP_CAT_PREFIX = 'iris.cat.';       // + category key -> array of items
 var PROP_LAST_BUILD = 'iris.lastBuild';  // epoch ms of last successful build
+var PROP_HERO_CACHE = 'iris.heroCache';  // { folderId, files: { <painting file>: driveFileId } }
 
 
 /* ==========================================================================
@@ -294,10 +287,17 @@ function buildBrief() {
     props.setProperty(PROP_CAT_PREFIX + k, JSON.stringify(snapshotCats[k]));
   }
 
+  // Hero image: pick a painting and make sure a Drive-cached copy exists.
+  // Deliberately after the categories (so one slow/failed image fetch can
+  // never take the actual mail data down with it) and still inside
+  // buildBrief() - never doGet() - so the page itself stays instant.
+  var hero = resolveHeroForBuild_();
+
   props.setProperty(PROP_META, JSON.stringify({
     builtAt: now,
     account: getAccountEmail_(),
-    counts: counts
+    counts: counts,
+    hero: hero
   }));
 
   // Only now - after everything is safely written - do we advance the window.
@@ -494,16 +494,107 @@ function doGet() {
 }
 
 
-/** Picks tonight's (well, this render's) hero painting. Genuinely random on
- *  every call - reloading the page is how you see a different one. */
-function pickHeroPainting_() {
-  return HERO_PAINTINGS[Math.floor(Math.random() * HERO_PAINTINGS.length)];
+/**
+ * Picks a painting (in random order) and returns a hero object ready to
+ * store in the snapshot - { url, title, artist, year } - or null if every
+ * single attempt failed. A missing hero never fails the build; it just
+ * means a plainer header until the next one.
+ */
+function resolveHeroForBuild_() {
+  var order = HERO_PAINTINGS.slice();
+  // Fisher-Yates: try paintings in random order rather than always falling
+  // back to the same second choice when the first pick's fetch fails.
+  for (var i = order.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1));
+    var tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+  }
+
+  for (var k = 0; k < order.length; k++) {
+    try {
+      return {
+        url: getHeroDriveUrl_(order[k]),
+        title: order[k].title,
+        artist: order[k].artist,
+        year: order[k].year
+      };
+    } catch (err) {
+      console.error('Iris: hero fetch failed for "' + order[k].title + '": ' + err);
+    }
+  }
+
+  console.error('Iris: every hero painting failed to fetch/cache this build.');
+  return null;
 }
 
 
-/** Wikimedia Commons' direct-image-link endpoint. Same mechanism Wikipedia
- *  itself uses to embed File: pages, so it's as stable a hotlink as exists. */
-function heroImageUrl_(file) {
+/**
+ * Returns a Drive-hosted, link-viewable URL for this painting, fetching and
+ * caching it on first use. PropertiesService only ever stores the (tiny)
+ * Drive file IDs here - never the image bytes themselves.
+ */
+function getHeroDriveUrl_(painting) {
+  var props = PropertiesService.getUserProperties();
+  var raw = props.getProperty(PROP_HERO_CACHE);
+  var cache = raw ? JSON.parse(raw) : { folderId: null, files: {} };
+
+  var cachedId = cache.files[painting.file];
+  if (cachedId) {
+    try {
+      if (!DriveApp.getFileById(cachedId).isTrashed()) {
+        return heroDriveViewUrl_(cachedId);
+      }
+    } catch (e) {
+      // Deleted or otherwise inaccessible - fall through and re-fetch.
+    }
+  }
+
+  var folder = getHeroFolder_(cache);
+  // Persist the folder id right away, even if the fetch below fails, so a
+  // repeated failure doesn't leave behind a new empty folder every build.
+  props.setProperty(PROP_HERO_CACHE, JSON.stringify(cache));
+
+  var response = UrlFetchApp.fetch(heroSourceUrl_(painting.file), { muteHttpExceptions: true });
+  if (response.getResponseCode() !== 200) {
+    throw new Error('HTTP ' + response.getResponseCode() + ' fetching ' + painting.file);
+  }
+
+  var file = folder.createFile(response.getBlob().setName(painting.file));
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+
+  cache.files[painting.file] = file.getId();
+  props.setProperty(PROP_HERO_CACHE, JSON.stringify(cache));
+
+  return heroDriveViewUrl_(file.getId());
+}
+
+
+/** Finds (or creates, once per account) the Drive folder Iris caches hero
+ *  images into. */
+function getHeroFolder_(cache) {
+  if (cache.folderId) {
+    try {
+      return DriveApp.getFolderById(cache.folderId);
+    } catch (e) {
+      // Folder gone (e.g. manually deleted) - recreate below.
+    }
+  }
+  var folder = DriveApp.createFolder('Iris Hero Images');
+  cache.folderId = folder.getId();
+  return folder;
+}
+
+
+/** Direct-viewable URL for a Drive file once it's shared "anyone with the
+ *  link" - what the page's <img> tag actually points at. */
+function heroDriveViewUrl_(fileId) {
+  return 'https://lh3.googleusercontent.com/d/' + fileId;
+}
+
+
+/** Wikimedia Commons' direct-image-link endpoint - the ORIGINAL source
+ *  getHeroDriveUrl_() fetches from once, server-side, to populate the Drive
+ *  cache above. Never referenced directly by doGet() or the rendered page. */
+function heroSourceUrl_(file) {
   return 'https://commons.wikimedia.org/wiki/Special:FilePath/' + file;
 }
 
@@ -529,8 +620,8 @@ function renderPage_(meta, sections) {
   var stamp = Utilities.formatDate(builtAt, tz, 'h:mm a');
   var dateLabel = Utilities.formatDate(builtAt, tz, 'd MMM yyyy').toUpperCase();
   var isStale = (now - meta.builtAt) > STALE_AFTER_HOURS * 60 * 60 * 1000;
-  var painting = pickHeroPainting_();
-  var credit = painting.title + ', ' + painting.artist + ', ' + painting.year + ' - public domain';
+  var hero = meta.hero || null;
+  var credit = hero ? (hero.title + ', ' + hero.artist + ', ' + hero.year + ' - public domain') : '';
 
   var body = '';
   for (var i = 0; i < sections.length; i++) {
@@ -539,21 +630,26 @@ function renderPage_(meta, sections) {
 
   return '<style>' + css_() + '</style>' +
     '<div class="wrap">' +
-      '<p class="eyebrow">Your Daily Brief</p>' +
       '<div class="hero-row">' +
-        '<span class="side-label">' + escapeHtml_(dateLabel) + '</span>' +
+        '<span class="side-label">' + escapeHtml_(stamp) + '</span>' +
         '<div class="hero">' +
-          '<img class="hero-img" src="' + escapeHtml_(heroImageUrl_(painting.file)) + '" alt="' + escapeHtml_(credit) + '">' +
-          '<span class="hero-credit">' + escapeHtml_(credit) + '</span>' +
+          (hero ? '<img class="hero-img" src="' + escapeHtml_(hero.url) + '" alt="' + escapeHtml_(credit) + '">' : '') +
+          (hero ? '<span class="hero-credit">' + escapeHtml_(credit) + '</span>' : '') +
           '<div class="hero-overlay">' +
-            '<h1>' + joinTitles_(CATEGORIES) + '</h1>' +
+            '<h1>Your Daily Brief</h1>' +
           '</div>' +
         '</div>' +
-        '<span class="side-label">' + escapeHtml_(stamp) + '</span>' +
+        '<span class="side-label">' + escapeHtml_(dateLabel) + '</span>' +
       '</div>' +
       (isStale ? '<p class="stale-note">Stale - has not rebuilt in over ' + STALE_AFTER_HOURS + 'h</p>' : '') +
-      body +
-      '<p class="ft">Iris &middot; ' + escapeHtml_(meta.account) + '</p>' +
+      '<div class="content-row">' +
+        '<span class="side-spacer"></span>' +
+        '<div class="content-main">' +
+          body +
+          '<p class="ft">Iris &middot; ' + escapeHtml_(meta.account) + '</p>' +
+        '</div>' +
+        '<span class="side-spacer"></span>' +
+      '</div>' +
     '</div>';
 }
 
@@ -683,7 +779,7 @@ function badgeStyle_(accent) {
  */
 function css_() {
   return [
-    '@import url(\'https://fonts.googleapis.com/css2?family=Archivo:ital,wght@0,500;0,600;0,700;0,800;1,600&family=Instrument+Serif:ital@0;1&display=swap\');',
+    '@import url(\'https://fonts.googleapis.com/css2?family=Archivo:ital,wght@0,500;0,600;0,700;0,800;1,600&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,600;1,700&display=swap\');',
 
     ':root{',
       '--bg:#e8e6e1;--card:#f7f4ee;--ink:#131211;--ink-2:#57534a;--ink-3:#a39683;',
@@ -697,7 +793,7 @@ function css_() {
     '*{box-sizing:border-box;margin:0;padding:0;min-width:0}',
     'html{overflow-x:hidden}',
     'body{',
-      'background:var(--bg);color:var(--ink);overflow-wrap:anywhere;',
+      'min-height:100vh;background:var(--bg);color:var(--ink);overflow-wrap:anywhere;',
       'font-family:\'Archivo\',-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;',
       '-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;',
       'font-feature-settings:"tnum" 1;line-height:1.5;',
@@ -708,10 +804,9 @@ function css_() {
      * forcing the page wider than the viewport; overflow-wrap:anywhere then
      * wraps mid-word if one single unbroken token is still too wide. */
 
-    '.wrap{max-width:680px;margin:0 auto;padding:36px 20px 64px;overflow-x:hidden}',
+    '.wrap{width:min(1600px,calc(100vw - 24px));margin:0 auto;padding:22px 12px 56px;overflow-x:hidden}',
     '@media (min-width:740px){.wrap{',
-      'background:var(--card);border-radius:6px;box-shadow:var(--shadow);',
-      'margin:48px auto;padding:44px 48px 56px;',
+      'margin:0 auto;padding:32px 28px 60px;',
     '}}',
 
     '.eyebrow{',
@@ -724,13 +819,12 @@ function css_() {
     '@media (min-width:520px){.hero-row{grid-template-columns:40px 1fr 40px;gap:16px}}',
     '.side-label{',
       'writing-mode:vertical-rl;font-family:\'Archivo\',sans-serif;font-weight:800;',
-      'font-size:12px;letter-spacing:0.03em;color:var(--ink);justify-self:center;',
-      'white-space:nowrap;',
+      'font-size:16px;letter-spacing:0.03em;color:var(--ink);justify-self:center;',
+      'white-space:nowrap;transform:rotate(180deg);transform-origin:center;',
     '}',
-    '@media (min-width:520px){.side-label{font-size:15px}}',
-    '.hero{position:relative;border-radius:4px;overflow:hidden;width:100%;height:220px;background:var(--line)}',
-    '@media (min-width:520px){.hero{height:300px}}',
-    '@media (min-width:740px){.hero{height:340px}}',
+    '@media (min-width:520px){.side-label{font-size:20px}}',
+    '@media (min-width:1100px){.side-label{font-size:22px;letter-spacing:0.04em}}',
+    '.hero{position:relative;border-radius:4px;overflow:hidden;width:100%;height:clamp(280px,36vw,500px);background:var(--line)}',
     '.hero-img{width:100%;height:100%;object-fit:cover;display:block}',
     '.hero-credit{',
       'position:absolute;left:10px;bottom:8px;font-size:10px;color:rgba(255,255,255,0.75);',
@@ -741,12 +835,12 @@ function css_() {
       'pointer-events:none;padding:0 16px;',
     '}',
     '.hero-overlay h1{',
-      'font-family:\'Instrument Serif\',Georgia,serif;font-style:italic;font-weight:400;',
-      'font-size:26px;color:#f4c542;text-shadow:0 2px 18px rgba(0,0,0,0.4);',
-      'text-align:center;line-height:1.1;',
+      'font-family:\'Cormorant Garamond\',Georgia,serif;font-style:italic;font-weight:700;',
+      'font-size:46px;color:#d9aa2f;text-shadow:0 2px 7px rgba(0,0,0,0.6);',
+      'text-align:center;line-height:0.98;letter-spacing:0.01em;',
     '}',
-    '@media (min-width:520px){.hero-overlay h1{font-size:38px}}',
-    '@media (min-width:740px){.hero-overlay h1{font-size:50px}}',
+    '@media (min-width:520px){.hero-overlay h1{font-size:62px}}',
+    '@media (min-width:740px){.hero-overlay h1{font-size:82px;text-shadow:0 3px 10px rgba(0,0,0,0.62)}}',
 
     '.stale-note{',
       'text-align:center;font-size:11.5px;color:var(--ink-3);margin-top:12px;',
@@ -758,8 +852,12 @@ function css_() {
     '}',
 
     /* Section */
-    '.sec{margin-top:40px}',
-    '.sec-hd{display:flex;align-items:baseline;gap:12px;margin-bottom:18px}',
+    '.content-row{display:grid;grid-template-columns:24px minmax(0,1fr) 24px;align-items:start;gap:10px;margin-top:26px}',
+    '@media (min-width:520px){.content-row{grid-template-columns:40px minmax(0,1fr) 40px;gap:16px}}',
+    '.side-spacer{display:block}',
+    '.content-main{min-width:0;width:100%}',
+    '.sec{margin-top:44px;width:100%;max-width:none}',
+    '.sec-hd{display:flex;align-items:baseline;gap:12px;margin-bottom:18px;width:100%}',
     '.sec h2{',
       'font-family:\'Instrument Serif\',Georgia,serif;font-style:italic;font-weight:400;',
       'font-size:22px;color:var(--ink);white-space:nowrap;',
@@ -775,8 +873,10 @@ function css_() {
     /* Item */
     '.card{display:grid;grid-template-columns:24px 1fr;gap:12px;padding:16px 0;border-top:1px solid var(--line)}',
     '@media (min-width:520px){.card{grid-template-columns:28px 1fr;gap:14px}}',
+    '@media (min-width:1100px){.card{grid-template-columns:32px minmax(0,1fr);gap:18px;padding:18px 0}}',
     '.card:first-of-type{border-top:2px solid var(--ink)}',
     '.card-read{opacity:0.6}',
+    '.card-body{width:100%;max-width:none}',
     '.num{',
       'font-family:\'Archivo\',sans-serif;font-weight:700;font-size:12px;',
       'color:var(--ink-3);padding-top:2px;',
@@ -785,9 +885,10 @@ function css_() {
       'display:block;font-family:\'Archivo\',sans-serif;font-weight:700;font-size:16px;',
       'letter-spacing:-0.008em;line-height:1.35;color:var(--ink);text-decoration:none;',
     '}',
+    '@media (min-width:1100px){.subj{font-size:18px;line-height:1.45}}',
     '@media (hover:hover){.subj:hover{text-decoration:underline;text-underline-offset:3px}}',
-    '.meta{margin-top:7px;font-size:12px;color:var(--ink-3);font-weight:600}',
-    '.snip{margin-top:8px;font-size:13.5px;color:var(--ink-2);line-height:1.6}',
+    '.meta{margin-top:7px;font-size:12px;color:var(--ink-3);font-weight:600;width:100%;max-width:none}',
+    '.snip{margin-top:8px;font-size:13.5px;color:var(--ink-2);line-height:1.6;width:100%;max-width:none}',
 
     /* Empty state */
     '.clear{padding:20px 0 4px}',
@@ -812,7 +913,7 @@ function css_() {
 
 /**
  * Run this ONCE, by hand, after pasting the file in. Safe to re-run any time -
- * for instance after editing TRIGGER_HOURS.
+ * for instance after changing the schedule strategy.
  */
 function setupTriggers() {
   // Only remove Iris's own triggers. If this project ever gains another
@@ -827,19 +928,15 @@ function setupTriggers() {
   }
 
   var tz = Session.getScriptTimeZone();
-  for (var h = 0; h < TRIGGER_HOURS.length; h++) {
-    ScriptApp.newTrigger('buildBrief')
-      .timeBased()
-      .atHour(TRIGGER_HOURS[h])
-      .everyDays(1)
-      .inTimezone(tz)
-      .create();
-  }
+  ScriptApp.newTrigger('buildBrief')
+    .timeBased()
+    .everyHours(1)
+    .inTimezone(tz)
+    .create();
 
   console.log('Iris: removed ' + removed + ' old trigger(s), installed ' +
-              TRIGGER_HOURS.length + ' at hours [' + TRIGGER_HOURS.join(', ') +
-              '] in ' + tz + '. Google fires these within about an hour of the ' +
-              'stated time - the header stamp always shows the real build time.');
+              '1 hourly trigger in ' + tz + '. The page header always shows the ' +
+              'real build time.');
 }
 
 
