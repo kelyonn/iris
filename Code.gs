@@ -183,19 +183,14 @@ var STALE_AFTER_HOURS = 7;
 
 /**
  * The hero image behind the headline. buildBrief() picks one at random on
- * every build and caches it into your Drive (see resolveHeroForBuild_) -
- * NOT hotlinked from Wikimedia directly. That's a deliberate fix, not a
- * style choice: doGet() rendering an <img src="wikimedia URL..."> would
- * mean every visitor's own network has to reach Wikimedia, and plenty of
- * networks (school, corporate, some countries) block it outright. Fetching
- * once here on Google's own servers and re-serving from Drive means the
- * hero loads regardless of the viewer's network - and doGet() still never
- * makes a network call of its own, so the "loads instantly" invariant holds.
+ * every build and stores the direct Wikimedia URL in the snapshot. No Drive
+ * cache, no downloaded blobs in the script. If you want to rotate the set,
+ * just add another painting entry below.
  *
  * Every entry is a real, verified public-domain painting, identified by its
  * Wikimedia Commons file name (the exact name Special:FilePath resolves -
  * check commons.wikimedia.org/wiki/Special:FilePath/<file> before adding a
- * new one). Add a fourth (or fortieth) by appending one object.
+ * new one).
  */
 var HERO_PAINTINGS = [
   { file: 'Frederic_Edwin_Church_-_Twilight_in_the_Wilderness.jpg', title: 'Twilight in the Wilderness', artist: 'Frederic Edwin Church', year: '1860' },
@@ -203,7 +198,17 @@ var HERO_PAINTINGS = [
   { file: 'Caspar_David_Friedrich_-_Wanderer_above_the_Sea_of_Fog.jpeg', title: 'Wanderer above the Sea of Fog', artist: 'Caspar David Friedrich', year: '1818' },
   { file: 'The_Fighting_Temeraire,_JMW_Turner,_National_Gallery.jpg', title: 'The Fighting Temeraire', artist: 'J. M. W. Turner', year: '1839' },
   { file: 'Cole_Thomas_The_Oxbow_(The_Connecticut_River_near_Northampton_1836).jpg', title: 'The Oxbow', artist: 'Thomas Cole', year: '1836' },
-  { file: 'Albert_Bierstadt_-_Among_the_Sierra_Nevada,_California_-_Google_Art_Project.jpg', title: 'Among the Sierra Nevada, California', artist: 'Albert Bierstadt', year: '1868' },
+  { file: 'The_Return_A31154.jpg', title: 'The Return', artist: 'Thomas Cole', year: '1837' },
+  { file: 'View_of_Fort_Putnam.jpg', title: 'View of Fort Putnam', artist: 'Thomas Cole', year: '1825' },
+  { file: 'Lake_Winnepesaukee.jpg', title: 'Lake Winnepesaukee', artist: 'Thomas Cole', year: '1828' },
+  { file: 'From_the_Top_of_Kaaterskill_Falls.jpg', title: 'From the Top of Kaaterskill Falls', artist: 'Thomas Cole', year: '1826' },
+  { file: 'A_View_near_Tivoli_(Morning)_MET_DT208249.jpg', title: 'A View near Tivoli (Morning)', artist: 'Thomas Cole', year: '1843' },
+  { file: 'Frederic_Edwin_Church_-_The_Heart_of_the_Andes.jpg', title: 'The Heart of the Andes', artist: 'Frederic Edwin Church', year: '1859' },
+  { file: 'Rocky_Mountains_-_ABierstadt_1863._LCCN95513915.jpg', title: 'Rocky Mountains', artist: 'Albert Bierstadt', year: '1863' },
+  { file: 'The_Return_from_the_Tournament.jpg', title: 'The Return from the Tournament', artist: 'Thomas Cole', year: '1848' },
+  { file: 'Storm_King_of_the_Hudson.jpg', title: 'Storm King of the Hudson', artist: 'Thomas Cole', year: '1866' },
+  { file: 'Albert_Bierstadt_-_Lake_Tahoe.jpg', title: 'Lake Tahoe, California', artist: 'Albert Bierstadt', year: '1863' },
+  { file: 'Sunrise_in_the_Catskills_A12223.jpg', title: 'Sunrise in the Catskills', artist: 'Thomas Cole', year: '1826' },
   { file: 'Thomas_Moran_-_Grand_Canyon_of_the_Yellowstone_-_Smithsonian.jpg', title: 'Grand Canyon of the Yellowstone', artist: 'Thomas Moran', year: '1872' }
 ];
 
@@ -220,7 +225,6 @@ var HERO_PAINTINGS = [
 var PROP_META      = 'iris.meta';        // { builtAt, account, counts, hero }
 var PROP_CAT_PREFIX = 'iris.cat.';       // + category key -> array of items
 var PROP_LAST_BUILD = 'iris.lastBuild';  // epoch ms of last successful build
-var PROP_HERO_CACHE = 'iris.heroCache';  // { folderId, files: { <painting file>: driveFileId } }
 
 
 /* ==========================================================================
@@ -287,10 +291,9 @@ function buildBrief() {
     props.setProperty(PROP_CAT_PREFIX + k, JSON.stringify(snapshotCats[k]));
   }
 
-  // Hero image: pick a painting and make sure a Drive-cached copy exists.
-  // Deliberately after the categories (so one slow/failed image fetch can
-  // never take the actual mail data down with it) and still inside
-  // buildBrief() - never doGet() - so the page itself stays instant.
+  // Hero image: pick a painting and store its direct source URL in the
+  // snapshot. This keeps the image rotation deterministic for a build and
+  // avoids any Drive cache or binary storage.
   var hero = resolveHeroForBuild_();
 
   props.setProperty(PROP_META, JSON.stringify({
@@ -512,7 +515,7 @@ function resolveHeroForBuild_() {
   for (var k = 0; k < order.length; k++) {
     try {
       return {
-        url: getHeroDriveUrl_(order[k]),
+        url: heroSourceUrl_(order[k].file),
         title: order[k].title,
         artist: order[k].artist,
         year: order[k].year
@@ -527,75 +530,37 @@ function resolveHeroForBuild_() {
 }
 
 
-/**
- * Returns a Drive-hosted, link-viewable URL for this painting, fetching and
- * caching it on first use. PropertiesService only ever stores the (tiny)
- * Drive file IDs here - never the image bytes themselves.
- */
-function getHeroDriveUrl_(painting) {
-  var props = PropertiesService.getUserProperties();
-  var raw = props.getProperty(PROP_HERO_CACHE);
-  var cache = raw ? JSON.parse(raw) : { folderId: null, files: {} };
-
-  var cachedId = cache.files[painting.file];
-  if (cachedId) {
-    try {
-      if (!DriveApp.getFileById(cachedId).isTrashed()) {
-        return heroDriveViewUrl_(cachedId);
-      }
-    } catch (e) {
-      // Deleted or otherwise inaccessible - fall through and re-fetch.
-    }
-  }
-
-  var folder = getHeroFolder_(cache);
-  // Persist the folder id right away, even if the fetch below fails, so a
-  // repeated failure doesn't leave behind a new empty folder every build.
-  props.setProperty(PROP_HERO_CACHE, JSON.stringify(cache));
-
-  var response = UrlFetchApp.fetch(heroSourceUrl_(painting.file), { muteHttpExceptions: true });
-  if (response.getResponseCode() !== 200) {
-    throw new Error('HTTP ' + response.getResponseCode() + ' fetching ' + painting.file);
-  }
-
-  var file = folder.createFile(response.getBlob().setName(painting.file));
-  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-
-  cache.files[painting.file] = file.getId();
-  props.setProperty(PROP_HERO_CACHE, JSON.stringify(cache));
-
-  return heroDriveViewUrl_(file.getId());
-}
-
-
-/** Finds (or creates, once per account) the Drive folder Iris caches hero
- *  images into. */
-function getHeroFolder_(cache) {
-  if (cache.folderId) {
-    try {
-      return DriveApp.getFolderById(cache.folderId);
-    } catch (e) {
-      // Folder gone (e.g. manually deleted) - recreate below.
-    }
-  }
-  var folder = DriveApp.createFolder('Iris Hero Images');
-  cache.folderId = folder.getId();
-  return folder;
-}
-
-
-/** Direct-viewable URL for a Drive file once it's shared "anyone with the
- *  link" - what the page's <img> tag actually points at. */
-function heroDriveViewUrl_(fileId) {
-  return 'https://lh3.googleusercontent.com/d/' + fileId;
-}
-
-
-/** Wikimedia Commons' direct-image-link endpoint - the ORIGINAL source
- *  getHeroDriveUrl_() fetches from once, server-side, to populate the Drive
- *  cache above. Never referenced directly by doGet() or the rendered page. */
+/** Wikimedia Commons' direct-image-link endpoint. The page uses this URL
+ *  directly, so there is no Drive cache and no stored image blob. */
 function heroSourceUrl_(file) {
   return 'https://commons.wikimedia.org/wiki/Special:FilePath/' + file;
+}
+
+
+function pickHeroPainting_() {
+  return HERO_PAINTINGS[Math.floor(Math.random() * HERO_PAINTINGS.length)];
+}
+
+
+function heroFallbackSvg_(hero, credit) {
+  var svg = '' +
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900">' +
+      '<defs>' +
+        '<linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+          '<stop offset="0%" stop-color="#6c7a89"/>' +
+          '<stop offset="50%" stop-color="#c7b59b"/>' +
+          '<stop offset="100%" stop-color="#2c2a26"/>' +
+        '</linearGradient>' +
+        '<radialGradient id="r" cx="50%" cy="42%" r="70%">' +
+          '<stop offset="0%" stop-color="#ffffff" stop-opacity="0.18"/>' +
+          '<stop offset="100%" stop-color="#000000" stop-opacity="0"/>' +
+        '</radialGradient>' +
+      '</defs>' +
+      '<rect width="1600" height="900" fill="url(#g)"/>' +
+      '<rect width="1600" height="900" fill="url(#r)"/>' +
+    '</svg>';
+
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 
 
@@ -621,7 +586,17 @@ function renderPage_(meta, sections) {
   var dateLabel = Utilities.formatDate(builtAt, tz, 'd MMM yyyy').toUpperCase();
   var isStale = (now - meta.builtAt) > STALE_AFTER_HOURS * 60 * 60 * 1000;
   var hero = meta.hero || null;
+  if (!hero) {
+    var fallbackPainting = pickHeroPainting_();
+    hero = {
+      url: heroSourceUrl_(fallbackPainting.file),
+      title: fallbackPainting.title,
+      artist: fallbackPainting.artist,
+      year: fallbackPainting.year
+    };
+  }
   var credit = hero ? (hero.title + ', ' + hero.artist + ', ' + hero.year + ' - public domain') : '';
+  var heroFallback = heroFallbackSvg_(hero, credit);
 
   var body = '';
   for (var i = 0; i < sections.length; i++) {
@@ -632,9 +607,9 @@ function renderPage_(meta, sections) {
     '<div class="wrap">' +
       '<div class="hero-row">' +
         '<span class="side-label">' + escapeHtml_(stamp) + '</span>' +
-        '<div class="hero">' +
-          (hero ? '<img class="hero-img" src="' + escapeHtml_(hero.url) + '" alt="' + escapeHtml_(credit) + '">' : '') +
-          (hero ? '<span class="hero-credit">' + escapeHtml_(credit) + '</span>' : '') +
+        '<div class="hero" style="background-image:url(\'' + escapeHtml_(heroFallback) + '\');background-size:cover;background-position:center;">' +
+          '<img class="hero-img" src="' + escapeHtml_(hero.url) + '" alt="' + escapeHtml_(credit) + '">' +
+          '<span class="hero-credit">' + escapeHtml_(credit) + '</span>' +
           '<div class="hero-overlay">' +
             '<h1>Your Daily Brief</h1>' +
           '</div>' +
