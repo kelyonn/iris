@@ -31,6 +31,10 @@
   </tr>
 </table>
 
+<p align="center">
+  <img src="docs/readme/demo.gif" width="100%" alt="Iris sorting a seeded test mailbox into hackathon, event and placement cards.">
+</p>
+
 ## Overview
 
 Iris is for a Gmail account that gets more hackathon, event and placement mail than anyone can read. It quietly sorts that mail every hour and keeps a private web page you can glance at to see what is actually new.
