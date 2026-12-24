@@ -1,123 +1,82 @@
 <p align="center">
-  <img src="docs/readme/banner.svg" width="100%" alt="Iris: three calm cards, hackathons, events and placements, each listing what is new.">
+  <img src="docs/readme/banner-after-college.svg" width="100%" alt="Iris, After college: three calm cards, bills, travel and packages, each listing what is due.">
 </p>
 
 <p align="center">
-  <b>Not an email. Not a notification. A page you open, glance at, and close.</b><br>
-  <sub>Iris sorts a Gmail inbox buried in hackathon, event and placement mail, and serves a private daily brief of what actually changed. One Apps Script file. No server.</sub>
+  <b>What's due, what's booked, what's arriving. One page, one morning mail.</b><br>
+  <sub>The After college version of Iris. It finds the bills, renewals, trips and packages in your Gmail and tells you before they're due. Google Apps Script. No server, no cost.</sub>
 </p>
 
 <p align="center">
   <sub>
-    <a href="#overview">OVERVIEW</a> &nbsp;·&nbsp;
-    <a href="#quick-start">QUICK START</a> &nbsp;·&nbsp;
+    <a href="#what-it-watches">WHAT IT WATCHES</a> &nbsp;·&nbsp;
+    <a href="#switch-it-on">SWITCH IT ON</a> &nbsp;·&nbsp;
+    <a href="#add-something-new">ADD SOMETHING NEW</a> &nbsp;·&nbsp;
     <a href="#how-it-works">HOW IT WORKS</a> &nbsp;·&nbsp;
-    <a href="#the-one-rule">THE ONE RULE</a> &nbsp;·&nbsp;
-    <a href="#deploy-it">DEPLOY IT</a> &nbsp;·&nbsp;
-    <a href="#tuning">TUNING</a> &nbsp;·&nbsp;
     <a href="#privacy">PRIVACY</a>
   </sub>
 </p>
 
 <br>
 
-<table>
-  <tr>
-    <td><sub>RUNS ON</sub><br><b>Google Apps Script</b></td>
-    <td><sub>FILES</sub><br><b>1, about 930 lines</b></td>
-    <td><sub>SCHEDULE</sub><br><b>Hourly</b></td>
-    <td><sub>PAGE LOAD</sub><br><b>Instant, never touches Gmail</b></td>
-    <td><sub>WHO CAN OPEN IT</sub><br><b>Only you</b></td>
-  </tr>
-</table>
+The college version lives on [`main`](https://github.com/kelyonn/iris/tree/main). The two run side by side as separate scripts.
 
-<p align="center">
-  <img src="docs/readme/demo.gif" width="100%" alt="Iris sorting a seeded test mailbox into hackathon, event and placement cards.">
-</p>
+## What it watches
 
-## Overview
+| | Catches | Closes itself when |
+|---|---|---|
+| **Bills** | power, phone, broadband, credit cards, EMIs | a "payment received" mail comes, from the biller or your payment app |
+| **Subscriptions** | renewals, trials about to charge you, bank e-mandate notices | it's cancelled, ended or paid |
+| **Renewals** | domains, recharges, licences, pollution certificates | it's renewed |
+| **Rent** | rent, society maintenance, agreements running out | it's paid |
+| **Insurance** | health, bike, car and life premiums and expiry | it's renewed |
+| **Travel** | flights, trains, buses, stays, changed times, return legs | it's cancelled or it has started |
+| **Packages** | arrival dates, cash on delivery amounts | it's delivered, cancelled or returned |
 
-Iris is for a Gmail account that gets more hackathon, event and placement mail than anyone can read. It quietly sorts that mail every hour and keeps a private web page you can glance at to see what is actually new.
+Anything can also be closed with **Done** on the page. Each kind gets its own Gmail label, like `Auto/Bills`.
 
-> [!IMPORTANT]
-> The one rule: no Gmail call may ever happen inside `doGet()`. That is the whole reason the page opens instantly.
+**When it writes to you:** a brief at 8 AM, one alert when something new turns urgent, one last call at 6 PM for anything still open that day, and one four hours before a trip. Nothing between 11 PM and 7 AM, except a trip about to start.
 
-## Quick start
+## Switch it on
 
-```bash
-# script.google.com → New project → paste Code.gs
-# Run setupTriggers once, then buildBrief once
-# Deploy → Web app → Execute as: Me · Access: Only myself
+1. At [script.google.com](https://script.google.com), make a new project called **Iris After college**.
+2. Add three script files named `Scopes`, `Code` and `Look`, and paste in the files of the same name. In Project Settings, show the manifest and paste in `appsscript.json`.
+3. Run `setup` once and approve Google's access screen.
+4. **Deploy → New deployment → Web app.** Execute as **Me**, access **Only myself**. Bookmark the link.
+
+## Add something new
+
+Everything Iris watches is one block in [`Scopes.gs`](Scopes.gs). To add one:
+
+1. Copy the block marked `COPY ME` and change the words to match a real mail you got.
+2. Put its name in `TRY` and run `tryScope`. The log lists what it would catch. Nothing is saved or sent.
+3. Set `on: true`. The next hourly run reads your older mail for it too.
+
+```js
+{
+  name: 'Library', on: true,
+  words: ['books on loan', 'library loan'],       // the mail says one of these
+  dateAfter: ['return by', 'due date'],           // the date comes right after
+  finished: { 'Returned': ['book returned'] },    // this mail closes it
+  says: 'Return', said: 'Was due back', warn: 2, keep: 14
+}
 ```
 
-## Architecture
-
-```mermaid
-flowchart LR
-    clock(["every hour"]) --> build["buildBrief()"]
-    build --> gmail[("Gmail search")]
-    build --> labels["nested labels<br/>Auto/Hackathons …"]
-    build --> snap[("snapshot<br/>PropertiesService")]
-    you(["you open the URL"]) --> get["doGet()"]
-    get --> snap
-    get -. "never" .-x gmail
-```
-
+For something that never sends a mail, like rent to a landlord, add a line to `REPEATS` in the same file. If Iris picks up the wrong mail, add a phrase from it to that block's `never`.
 
 ## How it works
 
-Iris does two jobs from one file.
+`buildBrief()` runs hourly. It reads only new mail, turns each one into a name, a date and an amount, and lets a newer mail about the same thing replace the older one. The page only reads what was saved, so it opens at once.
 
-**It sorts.** Every hour it searches Gmail for each category and applies nested labels, `Auto/Hackathons`, `Auto/Events` and `Auto/Placements`, so the mailbox itself stays organised even if you never open the brief. A message that matches two categories lands in the first one only.
+| File | What it's for |
+|---|---|
+| `Scopes.gs` | what to watch. The one you edit |
+| `Code.gs` | the engine |
+| `Look.gs` | the page and the mails. Swap this file to change the design |
+| `test/` | made-up mail and checks. Run `node test/run.js` |
 
-**It briefs.** A private web page, calm and card-based, grouped by category and split into *New since last brief* and *Earlier*. Bookmark it on your laptop; add it to your phone's home screen and it behaves like a small app.
-
-```
-  every hour                                   whenever you open it
-  ──────────                                   ────────────────────
-  buildBrief()                                 doGet()
-    search Gmail per category                    read the snapshot
-    apply nested labels                          render the cards
-    work out what is new                         ── never calls Gmail ──
-    save a rendered snapshot  ───────────────►
-       (PropertiesService)
-```
-
-## The one rule
-
-**No Gmail call may ever happen inside `doGet()`, or inside anything it calls.**
-
-All the slow work (searching, labelling, diffing) happens ahead of time in the scheduled job, which saves a ready-to-render snapshot. The page only reads that snapshot, which is why it opens instantly. The moment a Gmail call creeps into the request path, the page goes from instant to several seconds and the design falls over.
-
-## Deploy it
-
-1. At [script.google.com](https://script.google.com), create a project named **Iris**.
-2. Paste in [`Code.gs`](Code.gs) and save.
-3. Run `setupTriggers` once and approve the permissions. Google shows an "unverified app" warning for your own private script; choose Advanced and continue.
-4. Run `buildBrief` once so the first snapshot exists. The log prints a count per category.
-5. **Deploy → New deployment → Web app.** Set *Execute as* to **Me** and *Who has access* to **Only myself**. Copy the URL.
-6. Bookmark it. On your phone: Share → Add to Home Screen.
-
-After editing, redeploy with **Manage deployments → New version**. The URL stays the same.
-
-<details>
-<summary><b>Two Gmail accounts</b></summary>
-<br>
-
-Nothing is tied to one address; Iris stamps whichever account it runs as into the snapshot and shows it in the header. For a second account, paste the same file into a second Apps Script project under that account and deploy it the same way. You get two independent briefs, one bookmark each. The header comment in `Code.gs` covers the alternatives.
-
-</details>
-
-## Tuning
-
-`CATEGORIES` at the top of `Code.gs` is the entire configuration: a label and a Gmail search query per category, written exactly as you would type it into Gmail's search box.
-
-The defaults are deliberately broad, so your first brief **will** over-match: a newsletter that merely mentions "internship" will turn up under Placements. Read the first real brief, then tighten the queries. That is the intended workflow, not a bug.
-
-Leave `newer_than:2d` on every query. It isn't the brief's time window; it keeps each hourly search cheap.
+It goes by plain rules, so it can miss a mail that words things its own way. A bill whose date is only inside a PDF is listed under **No date in the mail**.
 
 ## Privacy
 
-The deployment is locked to your account (*execute as me*, *only myself*). Google checks who is signed in before the script ever runs, so opening the URL from any other account, or signed out, shows a permission page, not your mail. The URL is not the secret; the account is.
-
-Iris reads and labels your own mail. It cannot send anything.
+It runs in your own Google account and calls no other service. The page opens for you alone. Iris never shows a payment link, only the mail itself, and it warns you when a bill comes from a personal address.
