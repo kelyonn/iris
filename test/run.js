@@ -159,7 +159,14 @@ check('tryScope names what it caught', g.logs.some(function (l) { return /^CAUGH
 check('tryScope saves, labels and sends nothing', [Object.keys(g.store).length, Object.keys(g.labels).length, g.sent.length], [0, 0, 0]);
 g.box.setup(); g.box.setup();
 check('setup twice still leaves two timers', g.triggers.map(function (t) { return t.getHandlerFunction(); }), ['buildBrief', 'morningBrief']);
-check('setup sends one hello', g.sent[0].subject, 'Iris is on');
+check('setup sends one mail, marked as a test', g.sent.map(function (m) { return /^Test: /.test(m.subject); }).slice(0, 1), [true]);
+check('the test mail says it is made up', /Everything below is made up/.test(g.sent[0].html), true);
+check('the test mail shows every kind', ['BESCOM', 'Jio', 'MyGate', 'ACKO', 'IRCTC', 'Amazon', 'Netflix', 'Electricity Office'].filter(function (n) { return g.sent[0].html.indexOf(n) < 0; }), []);
+var none = google([], ist('2026-12-28 10:00')); none.box.setup();
+check('nothing made up is saved', [/BESCOM|IRCTC|sample/.test(JSON.stringify(none.store)), none.sent.length, none.view().quiet], [false, 1, true]);
+var first = google(samples, ist('2026-12-28 10:00')); first.box.setup();
+check('the first run labels no mail', first.labels, {});
+check('the first run still saves what it found', first.view().needs.length > 3, true);
 g.box.startOver(); check('startOver clears it', Object.keys(g.store).length, 0);
 
 // 7. A very full mailbox still fits in what Google lets a script save.

@@ -41,7 +41,7 @@ Anything can also be closed with **Done** on the page. Each kind gets its own Gm
 
 1. At [script.google.com](https://script.google.com), make a new project called **Iris After college**.
 2. Add four script files named `Scopes`, `Code`, `Look` and `Stamps`, and paste in the files of the same name. In Project Settings, show the manifest and paste in `appsscript.json`.
-3. Run `setup` once and approve Google's access screen.
+3. Run `setup` once and approve Google's access screen. It turns the timers on, reads your mail once and sends you a test letter full of made-up things. Run `testMail` any time to see another.
 4. **Deploy → New deployment → Web app.** Execute as **Me**, access **Only myself**. Bookmark the link.
 
 ## Add something new

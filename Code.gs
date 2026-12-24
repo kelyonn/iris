@@ -48,7 +48,8 @@ function buildBrief() {
   try { build_(Date.now()); } finally { lock.releaseLock(); }
 }
 
-function build_(now) {
+/** `quietly` is the first run: it reads and saves, but labels and tidies nothing in Gmail. */
+function build_(now, quietly) {
   var props = PropertiesService.getUserProperties(), started = Date.now();
   var problems = checkScopes_();
   problems.forEach(function (p) { console.warn('Iris: ' + p); });
@@ -74,7 +75,7 @@ function build_(now) {
     var s = on[i], full = todo.indexOf(s.name) >= 0;
     if (Date.now() - started > TIME_BUDGET) { console.log('Iris: out of time, the rest is read next hour.'); break; }
     try {
-      scanScope_(s, full ? (s.lookBack || 45) : Math.max(2, gap), facts, read, now);
+      scanScope_(s, full ? (s.lookBack || 45) : Math.max(2, gap), facts, read, now, quietly);
       if (full) todo.splice(todo.indexOf(s.name), 1);
     } catch (e) { failed.push(s.name); console.error('Iris: could not read ' + s.name + ': ' + e); }
   }
@@ -87,14 +88,15 @@ function build_(now) {
 
   var items = itemsNow_(props, facts, now);
   sendAlerts_(props, items, now);
-  tidyOwnMail_();
+  if (!quietly) tidyOwnMail_();
   console.log('Iris: read ' + meta.read + ' mails. ' + items.filter(function (i) { return i.group === 'needs'; }).length + ' need you, ' +
               items.filter(function (i) { return i.group === 'coming'; }).length + ' coming up.');
+  items.forEach(function (i) { console.log('   ' + i.scope + ': ' + i.name + ', ' + (i.closed || forLook_(i, now).line)); });
 }
 
 /** One Gmail search for one scope. Every mail in a thread counts, because a
  *  bill and its "payment received" often share one. */
-function scanScope_(s, days, facts, read, now) {
+function scanScope_(s, days, facts, read, now, quietly) {
   var threads = GmailApp.search(queryFor_(s, days), 0, MAX_THREADS);
   if (!threads.length) return;
   var byThread = GmailApp.getMessagesForThreads(threads), me = getAccountEmail_().toLowerCase(), hits = [];
@@ -116,7 +118,7 @@ function scanScope_(s, days, facts, read, now) {
     }
     if (hit) hits.push(threads[t]);
   }
-  if (hits.length) {
+  if (hits.length && !quietly) {
     var name = 'Auto/' + s.name;
     var label = GmailApp.getUserLabelByName(name) || GmailApp.createLabel(name);
     label.addToThreads(hits);
@@ -649,8 +651,39 @@ function setup() {
   ScriptApp.getProjectTriggers().forEach(function (t) { if (['buildBrief', 'morningBrief'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('buildBrief').timeBased().everyHours(1).create();
   ScriptApp.newTrigger('morningBrief').timeBased().atHour(MORNING_HOUR).nearMinute(5).everyDays(1).inTimezone('Asia/Kolkata').create();
-  mailMe_({ kind: 'test', title: 'Iris is on', subject: 'Iris is on', intro: 'Your bills, renewals, trips and packages will show up here. The morning brief comes at ' + MORNING_HOUR + ' AM.', items: [], button: null, mark: MARK, text: 'Iris is on.' });
-  buildBrief();
+  testMail();
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(60e3)) return;                       // an hourly run beat it to it
+  try { build_(Date.now(), true); } finally { lock.releaseLock(); }
+}
+
+/** Mails you a morning brief full of made-up things, so you can see one. The
+ *  sample mail is read by the real engine but kept in memory: nothing is saved. */
+function testMail() {
+  var now = Date.now(), facts = {}, kept = {};
+  sampleMail_(now).forEach(function (m, n) { var f = readMail_({ from: m[0], subject: m[1], body: m[2], ts: now - HOUR, url: '' }); if (f) facts['sample' + n] = f; });
+  var memory = { getProperty: function (k) { return k in kept ? kept[k] : null; }, setProperty: function (k, v) { kept[k] = String(v); },
+                 setProperties: function (o) { for (var k in o) kept[k] = String(o[k]); }, deleteProperty: function (k) { delete kept[k]; } };
+  putBig_(memory, K.facts, facts);
+  var m = briefMail_(view_(memory, now), pageUrl_());
+  m.subject = 'Test: ' + m.subject;
+  m.intro = 'This is a test. Everything below is made up, so there is nothing to pay or do.';
+  m.text = m.intro + '\n\n' + m.text;
+  console.log(mailMe_(m) ? 'Iris: test mail sent, with ' + m.items.length + ' made-up things.' : 'Iris: the test mail could not be sent.');
+}
+
+function sampleMail_(now) {
+  function on(days) { return fmt_(now + days * DAY, 'd MMM yyyy'); }
+  return [
+    ['BESCOM <noreply@bescom.example>', 'BESCOM Electricity Bill', 'Your electricity bill is Rs.1,146/-. Last date to pay: ' + on(0) + '. Net payable Rs.1,146/-'],
+    ['Jio <care@jio.example>', 'Your plan expires in 2 days', 'Your Jio prepaid plan expires on ' + on(2) + '. Recharge with \u20b9349 to keep calls and data on.'],
+    ['MyGate <noreply@mygate.example>', 'Society maintenance due', 'Your maintenance charges are due on ' + on(3) + '. Amount payable: \u20b93,250'],
+    ['ACKO <hello@acko.example>', 'Your bike insurance is expiring on ' + on(5), 'Your policy expires on ' + on(5) + '. Renewal premium: \u20b91,412 incl. GST.'],
+    ['IRCTC <ticketadmin@irctc.example>', 'Booking Confirmation on IRCTC, Train: 12658', 'Train 12658. Scheduled Departure: ' + on(1) + ' 22:40 hrs from KSR BENGALURU. Date of Journey: ' + on(1) + '.'],
+    ['Amazon <shipment-tracking@amazon.example>', 'Shipped: "USB-C Hub"', 'Your package has shipped. Arriving ' + on(0) + '. Track your package.'],
+    ['Bank Alerts <alerts@bank.example>', 'Upcoming e-mandate debit', 'INR 649.00 will be debited on ' + on(1) + ' from your card towards NETFLIX ENTERTAINMENT as per your e-mandate.'],
+    ['Electricity Office <power.notice@gmail.com>', 'Electricity bill unpaid, power cut tonight', 'Dear consumer your electricity bill of Rs 2,180 is due ' + on(0) + '. Power will be disconnected tonight.']
+  ];
 }
 
 /** Shows what the scope named in TRY would catch. Saves and sends nothing. */
