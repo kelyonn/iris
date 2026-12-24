@@ -34,7 +34,7 @@ function google(mails, startAt) {
       newTrigger: function (n) { var t = { getHandlerFunction: function () { return n; }, create: function () { triggers.push(t); return t; } }; ['timeBased', 'everyHours', 'atHour', 'nearMinute', 'everyDays', 'inTimezone'].forEach(function (k) { t[k] = function () { return t; }; }); return t; },
       getService: function () { return { getUrl: function () { return 'https://script.google.com/iris'; } }; } },
     HtmlService: { createHtmlOutput: function (h) { var o = { html: h, setTitle: function () { return o; }, addMetaTag: function () { return o; } }; return o; } },
-    Utilities: { formatDate: function (d, tz, p) {
+    Utilities: { base64Decode: function (s) { return Buffer.from(s, 'base64'); }, newBlob: function (b, type, name) { return { bytes: b, name: name }; }, formatDate: function (d, tz, p) {
       var x = new RealDate(d.getTime() + IST), D = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], M = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
       var h = x.getUTCHours(), v = { EEEE: D[x.getUTCDay()], EEE: D[x.getUTCDay()].slice(0, 3), MMMM: M[x.getUTCMonth()], MMM: M[x.getUTCMonth()].slice(0, 3), yyyy: x.getUTCFullYear(), d: x.getUTCDate(), h: h % 12 || 12, mm: ('0' + x.getUTCMinutes()).slice(-2), a: h < 12 ? 'AM' : 'PM' };
       return p.replace(/EEEE|EEE|MMMM|MMM|yyyy|mm|d|h|a/g, function (k) { return v[k]; });
@@ -53,12 +53,12 @@ function google(mails, startAt) {
       getMessagesForThreads: function (ts) { return ts.map(function (t) { return t.msgs; }); },
       getUserLabelByName: function (n) { return labels[n] || null; },
       createLabel: function (n) { return labels[n] = { list: [], addToThreads: function (ts) { this.list = this.list.concat(ts.map(function (t) { return t.mail.subject; })); } }; },
-      sendEmail: function (to, subject, text, o) { sent.push({ to: to, subject: subject, text: text, html: o.htmlBody, at: clock.now }); }
+      sendEmail: function (to, subject, text, o) { sent.push({ to: to, subject: subject, text: text, html: o.htmlBody, pics: o.inlineImages, at: clock.now }); }
     },
     visitor: 'me@example.com'
   };
   vm.createContext(box);
-  ['Scopes.gs', 'Code.gs', 'Look.gs'].forEach(function (f) { vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), box, { filename: f }); });
+  ['Scopes.gs', 'Code.gs', 'Look.gs', 'Stamps.gs'].forEach(function (f) { vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), box, { filename: f }); });
   return { box: box, store: store, triggers: triggers, logs: logs, sent: sent, labels: labels, clock: clock, calls: function () { return gmailCalls; }, view: function () { return box.view_(props, clock.now); } };
 }
 function names(l) { return l.map(function (i) { return i.org + (i.number && i.org === 'HDFC Bank' ? ' ' + i.number : ''); }); }
@@ -122,6 +122,7 @@ check('a bill from a personal address comes with a warning', g.sent.some(functio
 check('one last call for the bill due today', bescom.length, 1);
 check('one alert before the train', g.sent.slice(mark).filter(function (m) { return /IRCTC/.test(m.text); }).map(function (m) { return new Date(m.at + IST).getUTCHours(); }), [19]);
 if (process.argv[3]) console.log(g.sent.map(function (m) { return new Date(m.at + IST).toISOString().slice(5, 16) + '  ' + m.subject + '\n' + m.text; }).join('\n----\n'));
+check('every picture in a mail is sent with it', g.sent.every(function (m) { return (m.html.match(/cid:(\w+)/g) || []).length === 2 && m.pics.stamp.bytes.length > 500 && m.pics.signature.bytes.length > 500; }), true);
 check('no alert at night', g.sent.filter(function (m) { var h = new Date(m.at + IST).getUTCHours(); return h >= 23 || h < 7; }).length, 0);
 check('every mail goes to you and carries the mark', g.sent.every(function (m) { return m.to === 'me@example.com' && m.html.indexOf(g.box.MARK) > 0; }), true);
 check('the bill stays, now late', g.view().needs.filter(function (i) { return i.org === 'BESCOM'; }).map(function (i) { return i.line + ' ' + i.left; }), ['₹1,146. Was due yesterday. 1 day late']);

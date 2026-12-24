@@ -163,7 +163,10 @@ function sendAlerts_(props, items, now) {
 
 function mailMe_(m) {
   try {
-    GmailApp.sendEmail(getAccountEmail_(), m.subject, m.text + '\n\n' + MARK, { htmlBody: lookMail_(m), name: 'Iris' });
+    m.dateLine = fmt_(Date.now(), 'EEEE d MMMM'); m.timeLine = fmt_(Date.now(), 'h:mm a');
+    var files = lookPictures_(m), pics = {};
+    Object.keys(files).forEach(function (k) { pics[k] = Utilities.newBlob(Utilities.base64Decode(files[k]), 'image/png', k + '.png'); });
+    GmailApp.sendEmail(getAccountEmail_(), m.subject, m.text + '\n\n' + MARK, { htmlBody: lookMail_(m), inlineImages: pics, name: 'Iris' });
     return true;
   } catch (e) { console.error('Iris: mail not sent: ' + e); return false; }
 }
@@ -555,6 +558,7 @@ function view_(props, now) {
   (meta.failed || []).forEach(function (n) { v.notes.push('Gmail didn\'t answer for ' + n + ' this hour. Iris tries again next hour.'); });
   (meta.problems || []).forEach(function (p) { v.notes.push(p); });
   if (v.more) v.notes.push('Still reading your older mail. The rest comes in the next hour.');
+  v.week = [0, 1, 2, 3, 4, 5, 6].map(function (n) { return { dow: fmt_(now + n * DAY, 'EEE'), d: fmt_(now + n * DAY, 'd') }; });
   v.watching = scopesOn_().map(function (s) { return { name: s.name, count: items.filter(function (i) { return i.scope === s.name && i.group !== 'closed'; }).length }; });
   var week = items.filter(function (i) { return !i.warning && (i.group === 'needs' || i.group === 'coming' || i.group === 'auto') && i.days <= 7; });
   var sum = week.reduce(function (a, i) { return a + rupees_(i.amount); }, 0);
@@ -584,7 +588,7 @@ function span_(h) { var a = Math.floor(h), m = Math.round((h - a) * 60); if (m =
 /** The words of the 8 AM mail. */
 function briefMail_(v, url) {
   var auto = v.auto.filter(function (i) { return i.days <= 1; }), today = v.coming.filter(function (i) { return i.days <= 0; });
-  var rows = v.needs.concat(today, auto), first = first_(v);
+  var odd = v.needs.filter(function (i) { return i.warning; }), rows = v.needs.filter(function (i) { return !i.warning; }).concat(today, auto, odd), first = first_(v);
   return { kind: v.quiet ? 'clear' : 'morning', title: v.headline, subject: v.quiet ? 'All clear today' : v.headline.replace(/\.$/, '') + ', first is ' + first.name,
            intro: v.quiet && !rows.length ? (v.coming[0] ? 'Next up is ' + v.coming[0].name + '. ' + v.coming[0].line : 'Nothing is due. Enjoy the quiet.') : v.total ? v.total + ' to pay in the next 7 days.' : '',
            items: rows, button: url ? { label: 'Open Iris', url: url } : null, mark: MARK,

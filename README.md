@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <b>What's due, what's booked, what's arriving. One page, one morning mail.</b><br>
-  <sub>The After college version of Iris. It finds the bills, renewals, trips and packages in your Gmail and tells you before they're due. Google Apps Script. No server, no cost.</sub>
+  <b>A letter every morning: what's due, what's booked, what's arriving.</b><br>
+  <sub>The After college version of Iris. It goes through your Gmail for bills, renewals, trips and packages, and writes to you before they're due. Google Apps Script. No server, no cost.</sub>
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@ Anything can also be closed with **Done** on the page. Each kind gets its own Gm
 ## Switch it on
 
 1. At [script.google.com](https://script.google.com), make a new project called **Iris After college**.
-2. Add three script files named `Scopes`, `Code` and `Look`, and paste in the files of the same name. In Project Settings, show the manifest and paste in `appsscript.json`.
+2. Add four script files named `Scopes`, `Code`, `Look` and `Stamps`, and paste in the files of the same name. In Project Settings, show the manifest and paste in `appsscript.json`.
 3. Run `setup` once and approve Google's access screen.
 4. **Deploy → New deployment → Web app.** Execute as **Me**, access **Only myself**. Bookmark the link.
 
@@ -72,7 +72,8 @@ For something that never sends a mail, like rent to a landlord, add a line to `R
 |---|---|
 | `Scopes.gs` | what to watch. The one you edit |
 | `Code.gs` | the engine |
-| `Look.gs` | the page and the mails. Swap this file to change the design |
+| `Look.gs` | the page and the mails, written as a letter. Swap it to change the design |
+| `Stamps.gs` | the small pictures in the mails, made by `tools/make-stamps.mjs` |
 | `test/` | made-up mail and checks. Run `node test/run.js` |
 
 It goes by plain rules, so it can miss a mail that words things its own way. A bill whose date is only inside a PDF is listed under **No date in the mail**.

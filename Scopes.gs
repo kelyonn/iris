@@ -187,6 +187,9 @@ var SCOPES = [
 /** Skipped everywhere, when the subject line says any of these. */
 var NEVER = ['% off', 'sale ends', 'sale is', 'limited time', 'last chance to save', 'promo code', 'coupon', 'free bonus', 'job alert', 'is hiring', 'your job', 'otp', 'one-time password', 'verification code', 'webinar'];
 
+/** What Iris calls you. Leave it as '' for none. */
+var YOUR_NAME = 'Kalyan';
+
 /** When Iris may mail you. 24-hour clock, India time. */
 var MORNING_HOUR = 8;               // the morning brief
 var LAST_CALL_HOUR = 18;            // one more reminder for anything due today and still open
