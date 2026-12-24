@@ -1,931 +1,782 @@
 /**
  * ============================================================================
- * IRIS - a private daily brief for a noisy Gmail account
+ * IRIS, AFTER COLLEGE - the engine
  * ============================================================================
  *
- * WHAT THIS IS
- * ------------
- * Two things, in one file:
+ * Reads Gmail every hour for the things listed in Scopes.gs, works out what is
+ * due and when, and keeps a private page, a morning brief and a few alerts.
+ * You shouldn't need to edit this file. What to watch lives in Scopes.gs, how
+ * it looks lives in Look.gs.
  *
- *   1. An auto-sorter. On a schedule, Iris searches Gmail for hackathon /
- *      event / placement mail and applies nested labels (Auto/Hackathons, ...)
- *      so the mailbox itself stays organized.
+ *   buildBrief()    hourly. Reads new mail, labels it, saves what it found,
+ *                   sends an alert if something just became urgent.
+ *   morningBrief()  8 AM. One mail to yourself with the day in it.
+ *   doGet()         the page. Reads what was saved, never Gmail, so it opens
+ *                   at once. No GmailApp call may ever run inside doGet().
  *
- *   2. A private web page. A calm, card-based "daily brief" - modeled on the
- *      Dia browser's Morning Brief - that you pull up on your phone or laptop
- *      and glance at. Not an email. Not a notification. Just a URL.
+ * How one mail becomes one line on the page:
+ *   scopeOf_()  which kind of thing is it, if any
+ *   readMail_() the name, date, amount and number in it: a "fact"
+ *   settle_()   all facts about the same thing, oldest first. A newer mail
+ *               replaces an older one, a "payment received" closes it.
  *
- * ARCHITECTURE (this is the important part)
- * -----------------------------------------
- *   buildBrief()  - runs on a schedule. Does ALL the slow work: searches Gmail,
- *                   applies labels, figures out what's new, and SAVES a
- *                   rendered snapshot (JSON) into PropertiesService.
+ * It runs inside your own Google account for free. It calls no outside
+ * service, and it never shows a payment link: every button opens the mail.
  *
- *   doGet()       - the web-app endpoint. Reads the SNAPSHOT and renders HTML.
- *                   It NEVER touches Gmail. That's why the page loads instantly.
- *
- * If you only remember one rule while editing this file: no GmailApp call may
- * ever appear inside doGet() or anything it calls. The moment it does, the page
- * goes from ~instant to several seconds, and the whole design falls over.
- *
- * PRIVACY / ACCESS MODEL
- * ----------------------
- * Deployed as "Execute as: me" + "Who has access: Only myself", the web app URL
- * is useless to anyone else - Google checks the signed-in account before the
- * script ever runs. You access your brief simply by being signed into this
- * Google account in the browser you open the URL in. If you open the URL while
- * signed into a different account (or in a logged-out incognito window), Google
- * shows a sign-in / permission-denied page, not your mail. The URL is not a
- * secret you need to protect - the account is.
- *
- * DEPLOY STEPS (exact)
- * --------------------
- *   1. Go to https://script.google.com -> New project. Name it "Iris".
- *   2. Delete the stub Code.gs contents, paste this entire file in, hit Save.
- *   3. Pick `setupTriggers` from the function dropdown -> Run.
- *      Google will ask you to approve permissions. You'll see an "unverified
- *      app" warning - that's expected for your own private script. Click
- *      Advanced -> "Go to Iris (unsafe)" -> Allow. (It's your script, reading
- *      your own mail, and it can't send anything.)
- *   4. Pick `buildBrief` -> Run. This populates the first snapshot so the page
- *      isn't empty. Check the execution log - it prints per-category counts.
- *   5. Deploy -> New deployment -> gear icon -> Web app.
- *        Description:     Iris
- *        Execute as:      Me (your@gmail.com)
- *        Who has access:  Only myself          <-- do not skip this
- *      -> Deploy -> copy the Web app URL.
- *   6. Bookmark that URL on your laptop. On your phone, open it in Safari/Chrome
- *      -> Share -> "Add to Home Screen". It gets a proper title and a mobile
- *      layout, so it behaves like a little app.
- *
- *   Re-deploying after you edit this file: Deploy -> Manage deployments -> pencil
- *   icon -> Version: New version -> Deploy. The URL stays the same.
- *
- * TUNING
- * ------
- * The CATEGORIES array below is the whole configuration surface. The default
- * queries are deliberately broad, which means your first brief WILL over-match
- * (some newsletter that merely says "internship" will land in Placements). Look
- * at the first real brief, then tighten the queries. That's the intended flow.
- *
- * MULTI-ACCOUNT
- * -------------
- * Nothing here is hardcoded to one address - Iris stamps whichever account it
- * runs as into the snapshot and shows it in the page header. To cover a second
- * Gmail account, pick one:
- *
- *   (a) TWO DASHBOARDS. Paste this same file into a second Apps Script project
- *       under the second account and deploy it the same way. You get a second
- *       web app URL; keep one bookmark each. Each brief is fully independent
- *       and stamped with its own account name in the header. Simplest, and
- *       nothing leaves either account.
- *
- *   (b) ONE DASHBOARD. In the second account: Settings -> Forwarding -> add this
- *       account as a forwarding address (confirm it), then Settings -> Filters ->
- *       create filters matching the same keywords and check "Forward it to".
- *       Now the relevant mail from account #2 lands in account #1 and a single
- *       Iris deployment covers both. Downside: forwarded mail shows the
- *       original sender in the body but can render oddly in the sender field,
- *       and you're duplicating mail between accounts.
- *
- * Requires the V8 runtime (the default for any project created since 2020).
+ * Setup, once
+ *   1. Run setup and approve Google's access screen.
+ *   2. Deploy > New deployment > Web app. Execute as: Me.
+ *      Who has access: Only myself.
  * ============================================================================
  */
 
-
-/* ==========================================================================
- * CONFIG - everything you'd want to change lives in this block.
- * ========================================================================== */
-
-/**
- * Your categories. Add a fourth by appending one object - buildBrief() and
- * doGet() both just loop over this array, so nothing else needs to change.
- *
- *   key    - internal id. Used as the storage key. Keep it short, no spaces.
- *   title  - the heading shown on the page.
- *   label  - the Gmail label to apply. A slash makes it nested (a folder).
- *            Created automatically on first run if it doesn't exist.
- *   accent - the color for this section's item count. Mid-tone colors work
- *            best; they need to stay legible as plain text on both the light
- *            and dark themes.
- *   query  - a Gmail search query, exactly as you'd type into the Gmail search
- *            box. Notes on syntax:
- *              OR must be UPPERCASE. Lowercase "or" is treated as a keyword.
- *              "quoted phrases" match the whole phrase.
- *              -in:chat excludes Google Chat; -in:trash excludes deleted mail.
- *              from:(a OR b) matches sender address or display name.
- *              category:promotions / -category:promotions can help a lot if
- *                Gmail is already tabbing this mail sensibly for you.
- *
- * IMPORTANT - leave `newer_than:2d` on every query. It is not the time window;
- * it's a deliberate over-fetch. Gmail search can't filter by hour, so Iris
- * pulls 2 days of candidates and does the real windowing in code against
- * message timestamps. Removing it makes every build scan your whole mailbox.
- */
-var CATEGORIES = [
-  {
-    key: 'hackathons',
-    title: 'Hackathons',
-    label: 'Auto/Hackathons',
-    accent: '#7c6cf0',
-    query: 'newer_than:2d -in:chat -in:trash (' +
-           'hackathon OR hackathons OR devfolio OR unstop OR devpost OR ' +
-           'hackerearth OR "dare2compete" OR "hack the" OR ideathon OR ' +
-           'codefest OR "coding challenge"' +
-           ')'
-  },
-  {
-    key: 'events',
-    title: 'Events',
-    label: 'Auto/Events',
-    accent: '#3fa796',
-    query: 'newer_than:2d -in:chat -in:trash (' +
-           'webinar OR meetup OR conference OR workshop OR "tech talk" OR ' +
-           'summit OR symposium OR "guest lecture" OR bootcamp OR ' +
-           '"register now" OR rsvp' +
-           ')'
-  },
-  {
-    key: 'placements',
-    title: 'Placements',
-    label: 'Auto/Placements',
-    accent: '#e08a4c',
-    query: 'newer_than:2d -in:chat -in:trash (' +
-           'placement OR placements OR recruitment OR recruiter OR ' +
-           'internship OR shortlist OR shortlisted OR "off campus" OR ' +
-           '"on campus" OR "job opening" OR "we are hiring" OR ' +
-           '"interview invitation" OR "application status" OR ctc' +
-           ')'
-  }
-];
-
-/** The brief covers a rolling window this many hours wide. Anything older than
- *  this drops off entirely. 24 means the 10am brief still shows you last
- *  night's mail - nothing silently vanishes across the overnight gap. */
-var WINDOW_HOURS = 24;
-
-/** Max cards per category. This is a real constraint, not a style choice:
- *  PropertiesService caps each stored value at 9KB. At ~400 bytes per item,
- *  12 items lands around 5KB - comfortably under. Raising this much past ~20
- *  risks a write failure on a busy day. It's also just a nicer brief. */
-var MAX_ITEMS_PER_CATEGORY = 12;
-
-/** Snippet length, in characters. */
-var SNIPPET_LEN = 140;
-
-/** Threads examined per category per build. Gmail's search cap and the
- *  labeling batch size are both 100, so this keeps things to one clean pass. */
-var MAX_THREADS_PER_CATEGORY = 100;
-
-/** Snapshots older than this many hours get a muted "stale" mark in the header,
- *  so a silently-broken trigger is visible instead of confusing. */
-var STALE_AFTER_HOURS = 7;
-
-/**
- * The hero image behind the headline. buildBrief() picks one at random on
- * every build and stores the direct Wikimedia URL in the snapshot. No Drive
- * cache, no downloaded blobs in the script. If you want to rotate the set,
- * just add another painting entry below.
- *
- * Every entry is a real, verified public-domain painting, identified by its
- * Wikimedia Commons file name (the exact name Special:FilePath resolves -
- * check commons.wikimedia.org/wiki/Special:FilePath/<file> before adding a
- * new one).
- */
-var HERO_PAINTINGS = [
-  { file: 'Frederic_Edwin_Church_-_Twilight_in_the_Wilderness.jpg', title: 'Twilight in the Wilderness', artist: 'Frederic Edwin Church', year: '1860' },
-  { file: 'The_Icebergs_(Frederic_Edwin_Church),_1861_(color).jpg', title: 'The Icebergs', artist: 'Frederic Edwin Church', year: '1861' },
-  { file: 'Caspar_David_Friedrich_-_Wanderer_above_the_Sea_of_Fog.jpeg', title: 'Wanderer above the Sea of Fog', artist: 'Caspar David Friedrich', year: '1818' },
-  { file: 'The_Fighting_Temeraire,_JMW_Turner,_National_Gallery.jpg', title: 'The Fighting Temeraire', artist: 'J. M. W. Turner', year: '1839' },
-  { file: 'Cole_Thomas_The_Oxbow_(The_Connecticut_River_near_Northampton_1836).jpg', title: 'The Oxbow', artist: 'Thomas Cole', year: '1836' },
-  { file: 'The_Return_A31154.jpg', title: 'The Return', artist: 'Thomas Cole', year: '1837' },
-  { file: 'View_of_Fort_Putnam.jpg', title: 'View of Fort Putnam', artist: 'Thomas Cole', year: '1825' },
-  { file: 'Lake_Winnepesaukee.jpg', title: 'Lake Winnepesaukee', artist: 'Thomas Cole', year: '1828' },
-  { file: 'From_the_Top_of_Kaaterskill_Falls.jpg', title: 'From the Top of Kaaterskill Falls', artist: 'Thomas Cole', year: '1826' },
-  { file: 'A_View_near_Tivoli_(Morning)_MET_DT208249.jpg', title: 'A View near Tivoli (Morning)', artist: 'Thomas Cole', year: '1843' },
-  { file: 'Frederic_Edwin_Church_-_The_Heart_of_the_Andes.jpg', title: 'The Heart of the Andes', artist: 'Frederic Edwin Church', year: '1859' },
-  { file: 'Rocky_Mountains_-_ABierstadt_1863._LCCN95513915.jpg', title: 'Rocky Mountains', artist: 'Albert Bierstadt', year: '1863' },
-  { file: 'The_Return_from_the_Tournament.jpg', title: 'The Return from the Tournament', artist: 'Thomas Cole', year: '1848' },
-  { file: 'Storm_King_of_the_Hudson.jpg', title: 'Storm King of the Hudson', artist: 'Thomas Cole', year: '1866' },
-  { file: 'Albert_Bierstadt_-_Lake_Tahoe.jpg', title: 'Lake Tahoe, California', artist: 'Albert Bierstadt', year: '1863' },
-  { file: 'Sunrise_in_the_Catskills_A12223.jpg', title: 'Sunrise in the Catskills', artist: 'Thomas Cole', year: '1826' },
-  { file: 'Thomas_Moran_-_Grand_Canyon_of_the_Yellowstone_-_Smithsonian.jpg', title: 'Grand Canyon of the Yellowstone', artist: 'Thomas Moran', year: '1872' }
-];
+var DAY = 86400e3, HOUR = 3600e3;
+var IST = 5.5 * HOUR;                     // India has no daylight saving
+var MARK = 'Sent by Iris, your life admin radar';   // Iris finds and tidies its own mail by this line
+var MAX_THREADS = 100;                    // per scope, per run
+var TIME_BUDGET = 4.5 * 60e3;             // Google stops a script at 6 minutes
+var K = { facts: 'after.facts.', meta: 'after.meta', done: 'after.done', sent: 'after.sent', todo: 'after.todo', rules: 'after.rules' };
 
 
 /* ==========================================================================
- * STORAGE KEYS
- *
- * Why one property per category instead of a single blob: PropertiesService
- * limits each VALUE to 9KB. Three categories x 12 items in one JSON object
- * runs ~12KB and throws on write. Splitting per category keeps each value
- * around 5KB, with no chunking machinery to maintain.
+ * PART 1 - the scheduled jobs. The only place Gmail is touched.
  * ========================================================================== */
 
-var PROP_META      = 'iris.meta';        // { builtAt, account, counts, hero }
-var PROP_CAT_PREFIX = 'iris.cat.';       // + category key -> array of items
-var PROP_LAST_BUILD = 'iris.lastBuild';  // epoch ms of last successful build
-
-
-/* ==========================================================================
- * PART 1 - buildBrief(): the scheduled builder.
- * Searches Gmail, applies labels, windows the results, saves the snapshot.
- * ========================================================================== */
-
-/**
- * Runs on a trigger (and you can run it by hand any time). Everything slow
- * happens here so that doGet() has nothing to do but read and render.
- */
 function buildBrief() {
-  var props = PropertiesService.getUserProperties();
-  var now = Date.now();
-
-  // The rolling window floor. Nothing older than this appears in the brief.
-  var windowStart = now - WINDOW_HOURS * 60 * 60 * 1000;
-
-  // When was the last brief? On the very first run there's no value, so we
-  // pretend the last build was exactly one window ago - that way your first
-  // brief arrives populated with the last 24h rather than eerily empty.
-  var stored = props.getProperty(PROP_LAST_BUILD);
-  var lastBuild = stored ? Number(stored) : windowStart;
-
-  // Clamp the "new" boundary to the window floor. This matters when the script
-  // has been paused (or you were on vacation and triggers quietly failed):
-  // without the clamp, lastBuild could be 5 days back and "New since last
-  // brief" would dump 5 days of mail on you. With it, the window stays a true
-  // rolling 24h no matter how long the gap was.
-  var newSince = Math.max(lastBuild, windowStart);
-
-  var seenThreadIds = {};  // thread id -> true. Drives cross-category dedup.
-  var snapshotCats = {};
-  var counts = {};
-
-  for (var i = 0; i < CATEGORIES.length; i++) {
-    var cat = CATEGORIES[i];
-    var result = { newItems: [], earlierItems: [] };
-
-    try {
-      result = collectCategory_(cat, newSince, windowStart, seenThreadIds);
-    } catch (err) {
-      // One malformed query (or a label permission hiccup) shouldn't take the
-      // whole brief down. Log it, render that category empty, carry on.
-      console.error('Iris: category "' + cat.key + '" failed: ' + err);
-    }
-
-    snapshotCats[cat.key] = {
-      newItems: result.newItems,
-      earlierItems: result.earlierItems
-    };
-    counts[cat.key] = result.newItems.length + result.earlierItems.length;
-
-    console.log('Iris: ' + cat.title + ' - ' + result.newItems.length +
-                ' new, ' + result.earlierItems.length + ' earlier');
-  }
-
-  // --- Write the snapshot -------------------------------------------------
-  // Categories first, meta last. Meta is what doGet() checks to decide whether
-  // a brief exists at all, so writing it last means a partial failure renders
-  // as "no brief yet" rather than as a half-populated, misleading page.
-  for (var j = 0; j < CATEGORIES.length; j++) {
-    var k = CATEGORIES[j].key;
-    props.setProperty(PROP_CAT_PREFIX + k, JSON.stringify(snapshotCats[k]));
-  }
-
-  // Hero image: pick a painting and store its direct source URL in the
-  // snapshot. This keeps the image rotation deterministic for a build and
-  // avoids any Drive cache or binary storage.
-  var hero = resolveHeroForBuild_();
-
-  props.setProperty(PROP_META, JSON.stringify({
-    builtAt: now,
-    account: getAccountEmail_(),
-    counts: counts,
-    hero: hero
-  }));
-
-  // Only now - after everything is safely written - do we advance the window.
-  // If any of the above threw, lastBuild stays put and the next run re-covers
-  // the same span. A failed build must never silently burn a window of mail.
-  props.setProperty(PROP_LAST_BUILD, String(now));
-
-  console.log('Iris: brief built at ' + new Date(now));
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20e3)) return;
+  try { build_(Date.now()); } finally { lock.releaseLock(); }
 }
 
+function build_(now) {
+  var props = PropertiesService.getUserProperties(), started = Date.now();
+  var problems = checkScopes_();
+  problems.forEach(function (p) { console.warn('Iris: ' + p); });
 
-/**
- * Searches one category, labels every match, and buckets the in-window threads
- * into new / earlier.
- *
- * @param {Object} cat            a CATEGORIES entry
- * @param {number} newSince       epoch ms; newer than this = "new"
- * @param {number} windowStart    epoch ms; older than this = dropped
- * @param {Object} seenThreadIds  mutated. Thread ids already claimed by an
- *                                earlier category.
- * @return {{newItems: Array, earlierItems: Array}}
- */
-function collectCategory_(cat, newSince, windowStart, seenThreadIds) {
-  var threads = GmailApp.search(cat.query, 0, MAX_THREADS_PER_CATEGORY);
+  var meta = readJson_(props, K.meta, {});
+  var facts = getBig_(props, K.facts, {});
+  var on = scopesOn_();
 
-  // --- Label everything that matched -------------------------------------
-  // Note this happens BEFORE any windowing, and independently of it. Labeling
-  // is about keeping the mailbox tidy; the brief is about what's recent. A
-  // thread from three days ago still deserves its label even though it will
-  // never appear on the page.
-  if (threads.length > 0) {
+  // Edited Scopes.gs? Read the older mail again with the new settings.
+  var rules = rulesStamp_(), todo = readJson_(props, K.todo, []);
+  if (props.getProperty(K.rules) !== rules) {
+    todo = on.map(function (s) { return s.name; });
+    props.setProperty(K.rules, rules);
+  }
+  var names = on.map(function (s) { return s.name; });
+  todo = todo.filter(function (n) { return names.indexOf(n) >= 0; });
+  Object.keys(facts).forEach(function (id) { if (names.indexOf(facts[id].s) < 0) delete facts[id]; });
+
+  // Hourly runs only read the last days. After a gap they reach back further.
+  var gap = meta.builtAt ? Math.ceil((now - meta.builtAt) / DAY) + 1 : 2;
+  var read = {}, failed = [];
+  for (var i = 0; i < on.length; i++) {
+    var s = on[i], full = todo.indexOf(s.name) >= 0;
+    if (Date.now() - started > TIME_BUDGET) { console.log('Iris: out of time, the rest is read next hour.'); break; }
     try {
-      var label = getOrCreateLabel_(cat.label);
-      // addToThreads is batched - one API call per 100 threads, versus one per
-      // thread with thread.addLabel(). On a busy category that's the difference
-      // between a fast build and a slow one.
-      for (var s = 0; s < threads.length; s += 100) {
-        label.addToThreads(threads.slice(s, s + 100));
-      }
-    } catch (labelErr) {
-      // Failing to label is annoying but survivable - still build the brief.
-      console.error('Iris: labeling "' + cat.label + '" failed: ' + labelErr);
-    }
+      scanScope_(s, full ? (s.lookBack || 45) : Math.max(2, gap), facts, read, now);
+      if (full) todo.splice(todo.indexOf(s.name), 1);
+    } catch (e) { failed.push(s.name); console.error('Iris: could not read ' + s.name + ': ' + e); }
   }
 
-  // --- Window and bucket --------------------------------------------------
-  // getMessagesForThreads is the batched read: one call for all threads,
-  // instead of a round trip per thread.getMessages().
-  var messagesByThread = GmailApp.getMessagesForThreads(threads);
+  facts = pruneFacts_(facts, now);
+  putBig_(props, K.facts, facts);
+  props.setProperty(K.todo, JSON.stringify(todo));
+  meta = { builtAt: now, account: getAccountEmail_(), read: Object.keys(read).length, failed: failed, problems: problems.slice(0, 5), more: todo.length };
+  props.setProperty(K.meta, JSON.stringify(meta));
 
-  var newItems = [];
-  var earlierItems = [];
+  var items = itemsNow_(props, facts, now);
+  sendAlerts_(props, items, now);
+  tidyOwnMail_();
+  console.log('Iris: read ' + meta.read + ' mails. ' + items.filter(function (i) { return i.group === 'needs'; }).length + ' need you, ' +
+              items.filter(function (i) { return i.group === 'coming'; }).length + ' coming up.');
+}
 
+/** One Gmail search for one scope. Every mail in a thread counts, because a
+ *  bill and its "payment received" often share one. */
+function scanScope_(s, days, facts, read, now) {
+  var threads = GmailApp.search(queryFor_(s, days), 0, MAX_THREADS);
+  if (!threads.length) return;
+  var byThread = GmailApp.getMessagesForThreads(threads), me = getAccountEmail_().toLowerCase(), hits = [];
   for (var t = 0; t < threads.length; t++) {
-    var thread = threads[t];
-    var id = thread.getId();
-
-    // Cross-category dedup, first-category-wins in CATEGORIES order. A mail
-    // that says both "hackathon" and "internship" gets BOTH Gmail labels (that
-    // already happened above) but appears as exactly one card, in whichever
-    // category is listed first. Without this you'd read the same item twice
-    // and the counts would lie.
-    if (seenThreadIds[id]) continue;
-
-    var msgs = messagesByThread[t];
-    if (!msgs || msgs.length === 0) continue;
-
-    // Judge the thread by its newest message. A long recruiter thread that got
-    // a reply an hour ago is fresh news, even if it started last week.
-    var msg = msgs[msgs.length - 1];
-    var ts = msg.getDate().getTime();
-
-    if (ts <= windowStart) continue;  // older than the rolling window: drop
-
-    seenThreadIds[id] = true;
-
-    var item = {
-      subject: truncate_(msg.getSubject() || '(no subject)', 120),
-      sender: parseSender_(msg.getFrom()),
-      ts: ts,                       // epoch ms - see doGet on why not a string
-      snippet: makeSnippet_(msg),
-      unread: msg.isUnread(),
-      url: thread.getPermalink()    // deep link straight to the thread in Gmail
-    };
-
-    if (ts > newSince) {
-      newItems.push(item);
-    } else {
-      earlierItems.push(item);
+    var hit = false;
+    for (var m = 0; m < byThread[t].length; m++) {
+      var msg = byThread[t][m];
+      try {
+        var id = msg.getId(), ts = msg.getDate().getTime();
+        if (now - ts > (days + 1) * DAY) continue;
+        if ((msg.getFrom() || '').toLowerCase().indexOf(me) >= 0) continue;
+        if (!read[id]) {
+          read[id] = 1;
+          var f = readMail_({ subject: msg.getSubject() || '', from: msg.getFrom() || '', body: bodyOf_(msg), ts: ts, url: threads[t].getPermalink() });
+          if (f) facts[id] = f; else delete facts[id];
+        }
+        if (facts[id] && facts[id].s === s.name) hit = true;
+      } catch (e) { console.error('Iris: could not read one mail: ' + e); }
     }
+    if (hit) hits.push(threads[t]);
   }
-
-  // Newest first, then cap. Sorting before capping matters - otherwise the cap
-  // would keep whatever order Gmail happened to return.
-  newItems.sort(byTsDesc_);
-  earlierItems.sort(byTsDesc_);
-
-  return {
-    newItems: newItems.slice(0, MAX_ITEMS_PER_CATEGORY),
-    earlierItems: earlierItems.slice(0, MAX_ITEMS_PER_CATEGORY)
-  };
+  if (hits.length) {
+    var name = 'Auto/' + s.name;
+    var label = GmailApp.getUserLabelByName(name) || GmailApp.createLabel(name);
+    label.addToThreads(hits);
+  }
 }
 
+function bodyOf_(msg) { return (msg.getPlainBody() || '').slice(0, 30000); }
 
-function byTsDesc_(a, b) {
-  return b.ts - a.ts;
+/** The Gmail search for a scope, built from its words so you never write one. */
+function queryFor_(s, days) {
+  var words = (s.words || []).concat(finishedWords_(s)).map(function (w) { return '"' + w.replace(/["*#:]/g, ' ').replace(/\s+/g, ' ').trim() + '"'; });
+  return 'newer_than:' + days + 'd -in:chat -in:trash -in:sent -"sent by iris" (' + words.join(' OR ') + ')';
 }
 
-
-/** Gets a label, creating it (and any parent) if needed. "Auto/Hackathons"
- *  creates a nested label under an "Auto" folder. */
-function getOrCreateLabel_(name) {
-  var label = GmailApp.getUserLabelByName(name);
-  return label ? label : GmailApp.createLabel(name);
+/** 8 AM. One mail with the day in it. */
+function morningBrief() {
+  var lock = LockService.getScriptLock();
+  lock.tryLock(300e3);                    // an hourly run may still be busy. Send the brief either way.
+  try { brief_(Date.now()); } finally { lock.releaseLock(); }
 }
 
-
-/** "Devfolio <hi@devfolio.co>" -> "Devfolio". Bare addresses pass through. */
-function parseSender_(from) {
-  if (!from) return 'Unknown sender';
-  var match = from.match(/^\s*"?([^"<]*?)"?\s*<.+>\s*$/);
-  var name = match && match[1] ? match[1].trim() : '';
-  return truncate_(name || from.replace(/[<>]/g, '').trim(), 60);
+function brief_(now) {
+  var props = PropertiesService.getUserProperties();
+  if (!props.getProperty(K.meta)) return;
+  var v = view_(props, now);
+  var m = briefMail_(v, pageUrl_());
+  if (!mailMe_(m)) return;
+  // What the brief just told you doesn't need an alert of its own.
+  var sent = readJson_(props, K.sent, {});
+  m.items.forEach(function (n) { ['warn', 'today', 'money'].forEach(function (k) { sent[n.id + '|' + k] = now; }); });
+  props.setProperty(K.sent, JSON.stringify(newest_(sent, 150)));
 }
 
+/** At most one alert mail a run, however many things turned urgent. */
+function sendAlerts_(props, items, now) {
+  var sent = readJson_(props, K.sent, {});
+  var due = alertsDue_(items, sent, now);
+  if (!due.length) return;
+  if (mailMe_(alertMail_(due, now))) {
+    due.forEach(function (d) { sent[d.key] = now; });
+    props.setProperty(K.sent, JSON.stringify(newest_(sent, 150)));
+  }
+}
 
-/** A short, single-line preview of the message body. */
-function makeSnippet_(msg) {
-  var body = '';
+function mailMe_(m) {
   try {
-    body = msg.getPlainBody() || '';
-  } catch (e) {
-    // Some messages (odd encodings, HTML-only with broken parts) throw here.
-    // A missing snippet is a fine outcome; a failed build is not.
-    return '';
-  }
-  // Collapse all whitespace runs - plain bodies are full of hard newlines and
-  // padding that would otherwise render as a ragged mess inside the card.
-  var flat = body.replace(/\s+/g, ' ').trim();
-  return truncate_(flat, SNIPPET_LEN);
+    GmailApp.sendEmail(getAccountEmail_(), m.subject, m.text + '\n\n' + MARK, { htmlBody: lookMail_(m), name: 'Iris' });
+    return true;
+  } catch (e) { console.error('Iris: mail not sent: ' + e); return false; }
 }
 
-
-function truncate_(str, max) {
-  if (!str) return '';
-  return str.length <= max ? str : str.slice(0, max - 1).trim() + '...';
-}
-
-
-function getAccountEmail_() {
+/** Iris's own mails leave the inbox after a day. */
+function tidyOwnMail_() {
   try {
-    return Session.getEffectiveUser().getEmail() || 'this account';
-  } catch (e) {
-    return 'this account';
-  }
+    GmailApp.search('"' + MARK + '" from:me in:inbox older_than:1d', 0, 50).forEach(function (t) { t.moveToArchive(); });
+  } catch (e) { console.error('Iris: tidy failed: ' + e); }
 }
 
 
 /* ==========================================================================
- * PART 2 - doGet(): the web app.
- *
- * Reads the snapshot. Renders HTML. Touches Gmail exactly zero times - that's
- * what makes the page load instantly instead of taking several seconds while
- * Gmail is searched live.
+ * PART 2 - reading one mail. Plain functions, no Gmail, so they can be tested
+ * outside Google with: node test/run.js
  * ========================================================================== */
 
-function doGet() {
-  var props = PropertiesService.getUserProperties();
-  var metaRaw = props.getProperty(PROP_META);
-
-  var html;
-  if (!metaRaw) {
-    html = renderEmptyShell_();
-  } else {
-    var meta = JSON.parse(metaRaw);
-    var sections = [];
-    for (var i = 0; i < CATEGORIES.length; i++) {
-      var cat = CATEGORIES[i];
-      var raw = props.getProperty(PROP_CAT_PREFIX + cat.key);
-      var data = raw ? JSON.parse(raw) : { newItems: [], earlierItems: [] };
-      sections.push({ cat: cat, data: data });
-    }
-    html = renderPage_(meta, sections);
+/** One mail -> { s scope, n name, id, w [{w when, t has a time}], a amount,
+ *  c closed as, p pays itself, ts, u link, j subject } or null. */
+function readMail_(raw) {
+  var subject = clean_(raw.subject), body = clean_(raw.body), text = subject + ' . ' + body;
+  if (has_(NEVER, subject)) return null;
+  var pick = scopeOf_(subject, body, raw.from);
+  if (!pick) return null;
+  var s = pick.scope, dates = datesFor_(s, subject, body, raw);
+  var closed = closedAs_(s, subject, body, dates.length > 0);
+  if (!pick.words && !closed) return null;                                   // only looked like a receipt
+  if (!dates.length && !closed && !(s.undated && pick.inSubject)) return null; // nothing to tell you
+  var f = { s: s.name, n: nameOf_(s, subject, body, raw.from), id: idOf_(s, subject, body), w: closed ? [] : dates, a: amountFor_(s, text), ts: raw.ts, u: raw.url, j: trunc_(subject, 90) };
+  if (closed) { f.c = closed; f.h = squash_(subject + body.slice(0, 260)).slice(0, 220); if (!pick.words) f.q = 1; }
+  else {
+    if (f.a && !/[1-9]/.test(f.a)) { f.c = 'Nothing to pay'; f.w = []; }
+    if (has_(s.paysItself, text)) f.p = 1;
+    if ((s.moneyAfter || []).length && s.name !== 'Rent' && /@(gmail|yahoo|outlook|hotmail|proton|protonmail|icloud|rediffmail)\./i.test(raw.from)) f.x = 1;
   }
+  return f;
+}
 
-  // Apps Script serves web apps inside an iframe, and <meta> tags written into
-  // the HTML string are stripped - they will NOT work. The viewport tag has to
-  // go through this API or the phone layout silently breaks and you get a
-  // zoomed-out desktop page on a 6" screen. Note: 'viewport' is the only meta
-  // tag name addMetaTag() actually accepts - anything else throws at runtime.
-  return HtmlService.createHtmlOutput(html)
-    .setTitle('Iris - Daily Brief')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover');
+/** The scope that fits best. The subject counts most, then a known sender. */
+function scopeOf_(subject, body, from) {
+  var best = null, all = scopesOn_();
+  for (var i = 0; i < all.length; i++) {
+    var s = all[i];
+    if (has_(s.never, subject + ' ' + body.slice(0, 1500))) continue;
+    var inS = count_(s.words, subject), inB = count_(s.words, body), fin = has_(finishedWords_(s), subject + ' ' + body.slice(0, 600));
+    if (!inS && !inB && !fin) continue;
+    var score = Math.min(inS, 2) * 4 + Math.min(inB, 3) * 1.5 + (hasPart_(s.from, from) ? 3 : 0) + (fin ? 1 : 0);
+    if (!best || score > best.score) best = { scope: s, score: score, words: inS + inB > 0, inSubject: inS > 0 };
+  }
+  return best;
+}
+
+/** "Paid", "Delivered", "Cancelled"... or ''. A bill can mention last month's
+ *  payment, so in the body it only counts near the top and with no date to come. */
+function closedAs_(s, subject, body, hasDate) {
+  var f = s.finished || {};
+  for (var k in f) if (has_(f[k], subject)) return k;
+  if (!hasDate) for (var j in f) if (has_(f[j], body.slice(0, 600))) return j;
+  return '';
+}
+
+/** The date or dates that matter, in the order dateAfter lists its phrases. */
+function datesFor_(s, subject, body, raw) {
+  var monthFirst = hasPart_(MONTH_FIRST, raw.from), parts = [body, subject], phrases = s.dateAfter || [];
+  for (var i = 0; i < phrases.length; i++) {
+    var out = [], re = phraseRe_(phrases[i], 'gi');
+    for (var p = 0; p < parts.length; p++) {
+      var m; re.lastIndex = 0;
+      while ((m = re.exec(parts[p])) !== null) {
+        var d = dateAfter_(parts[p], m.index + m[0].length, raw.ts, monthFirst);
+        if (d && d.w > raw.ts - 45 * DAY && d.w < raw.ts + 400 * DAY && !out.some(function (o) { return dayNo_(o.w) === dayNo_(d.w); })) {
+          out.push(d);
+          if (!s.many) return out;
+        }
+      }
+    }
+    if (out.length) return out.sort(function (a, b) { return a.w - b.w; }).slice(0, 6);
+  }
+  // Last resort: a full date in the subject line itself.
+  var inSubject = findDates_(subject, raw.ts, monthFirst).filter(function (d) { return !d.loose && d.w > raw.ts - DAY; });
+  return inSubject.length ? [{ w: inSubject[0].w, t: inSubject[0].t }] : [];
+}
+
+/** The first date in the words right after a phrase. Statements often print a
+ *  row of headings and then a row of values, so "Statement date  Due date"
+ *  followed by two dates means the second one. */
+function dateAfter_(text, from, ts, monthFirst) {
+  var c = findDates_(text.slice(from, from + 110), ts, monthFirst);
+  if (!c.length || c[0].i > 75) return null;
+  var a = c[0], b = c[1];
+  if (b && dayNo_(a.w) <= dayNo_(ts) && b.i - a.end < 6 && b.w > a.w) a = b;
+  return { w: a.w, t: a.t };
+}
+
+var MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+var MON = '(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\b\\.?';
+var WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/** Every date in a text, in order: { w when, t has a time, i, end, loose }.
+ *  Words like "tomorrow" count from the day the mail came. */
+function findDates_(text, ts, monthFirst) {
+  var out = [], ref = new Date(ts + IST), Y = ref.getUTCFullYear(), M = ref.getUTCMonth(), D = ref.getUTCDate();
+  function each(re, fn) { var m; while ((m = re.exec(text)) !== null) { var d = fn(m); if (d) out.push({ i: m.index, end: m.index + m[0].length, y: d[0], m: d[1], d: d[2], hh: d[3], loose: d[4] }); } }
+  function year(y, m, d) {
+    if (y) { y = +y; return y < 100 ? 2000 + y : y; }
+    var a = Date.UTC(Y, m, d) - IST;                      // no year: the one that isn't long gone
+    return a < ts - 60 * DAY ? Y + 1 : a > ts + 310 * DAY ? Y - 1 : Y;
+  }
+  function ok(y, m, d) { return d >= 1 && d <= new Date(Date.UTC(y, m + 1, 0)).getUTCDate() && m >= 0 && m <= 11 ? [y, m, d] : null; }
+
+  // 28 Dec 2026, 28-Dec-26, 28th December, Dec'26. "28 Dec 10:30 PM" has no year in it.
+  each(new RegExp('\\b(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+of)?[\\s\\-\\/.,]*' + MON + '(?:[\\s,\\-\\/]*[\'\u2019]?(\\d{4}|\\d{2}(?=\\D|$))(?!\\d|:|\\.\\d|\\s*(?:hrs|am|pm|a\\.m|p\\.m)))?', 'gi'), function (m) {
+    var mo = MONTHS[m[2].slice(0, 3).toLowerCase()], y = m[3];
+    if (y && y.length === 2 && Math.abs(2000 + +y - Y) > 2) y = null;
+    return ok(year(y, mo, +m[1]), mo, +m[1]);
+  });
+  // December 28, 2026 and Dec 28
+  each(new RegExp('\\b' + MON + '\\s*(\\d{1,2})(?!\\d|:)(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?', 'gi'), function (m) {
+    var mo = MONTHS[m[1].slice(0, 3).toLowerCase()];
+    return ok(year(m[3], mo, +m[2]), mo, +m[2]);
+  });
+  each(/\b(20\d{2})-(\d{2})-(\d{2})/g, function (m) { return ok(+m[1], +m[2] - 1, +m[3]); });
+  // 28/12/2026, 28-12-26, 28.12.2026
+  each(/\b(\d{1,2})([\/\-.])(\d{1,2})\2(20\d{2}|\d{2})\b(?![\/\-.]\d)/g, function (m) {
+    var d = +m[1], mo = +m[3];
+    if ((monthFirst && d <= 12) || (mo > 12 && d <= 12)) { var x = d; d = mo; mo = x; }
+    return ok(year(m[4]), mo - 1, d);
+  });
+  function plus(n, hh) { var x = new Date(Date.UTC(Y, M, D + n)); return [x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate(), hh, true]; }
+  each(/\bday after tomorrow\b/gi, function () { return plus(2); });
+  each(/\b(today|tonight|tomorrow)\b/gi, function (m) { var w = m[1].toLowerCase(); return plus(w === 'tomorrow' ? 1 : 0, w === 'tonight' ? 20 : null); });
+  each(/\b(?:in|within)\s+(?:the next\s+)?(\d{1,2})\s+days?\b|\b(\d{1,2})\s+days?\s+(?:left|to go)\b/gi, function (m) { return plus(+(m[1] || m[2])); });
+  each(/\b(?:in|within)\s+(?:the next\s+)?(24|48)\s*(?:hours|hrs)\b/gi, function (m) { return plus(+m[1] / 24); });
+  each(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/gi, function (m) {
+    var n = (WEEKDAYS.indexOf(m[1].toLowerCase()) - ref.getUTCDay() + 7) % 7; return plus(n || 7);
+  });
+  // "by the 5th", "5th of every month"
+  each(/\b(\d{1,2})(?:st|nd|rd|th)\b(?!\s*(?:floor|cross|main|block|standard|sem))/gi, function (m) {
+    var d = +m[1], x = ok(Y, M, d); if (!x) return null;
+    if (d < D) { var nx = new Date(Date.UTC(Y, M + 1, 1)); x = ok(nx.getUTCFullYear(), nx.getUTCMonth(), d); }
+    return x && [x[0], x[1], x[2], null, true];
+  });
+
+  out.sort(function (a, b) { return a.i - b.i || b.end - a.end; });
+  var kept = [];
+  for (var i = 0; i < out.length; i++) {
+    var o = out[i], last = kept[kept.length - 1];
+    if (last && o.i < last.end) continue;                                         // part of a date already taken
+    if (last && last.loose && /^[,\s(\-]*$/.test(text.slice(last.end, o.i)) && !o.loose) kept.pop();   // "Friday, 8 January"
+    kept.push(o);
+  }
+  return kept.map(function (o, k) {
+    var end = kept[k + 1] ? Math.min(kept[k + 1].i, o.end + 26) : o.end + 26, start = k ? kept[k - 1].end : 0;
+    var t = timeIn_(text.slice(o.end, end)) || timeIn_(text.slice(Math.max(start, o.i - 14), o.i));
+    var hh = t ? t[0] : o.hh != null ? o.hh : 9, mm = t ? t[1] : 0;
+    return { w: Date.UTC(o.y, o.m, o.d, hh, mm) - IST, t: t ? 1 : 0, i: o.i, end: o.end, loose: o.loose };
+  });
+}
+
+function timeIn_(s) {
+  var m = /(?:^|\D)(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?m|p\.?m)\b/i.exec(s);
+  if (m && +m[1] >= 1 && +m[1] <= 12) return [+m[1] % 12 + (/p/i.test(m[3]) ? 12 : 0), +(m[2] || 0)];
+  m = /(?:^|[^\d.:])([01]?\d|2[0-3]):([0-5]\d)(?!\d)/.exec(s);
+  return m ? [+m[1], +m[2]] : null;
+}
+
+/** The amount next to one of the scope's moneyAfter phrases, as "₹1,299". */
+var CUR = '(₹|rs\\.?|inr|us\\$|\\$|usd|€|eur|£|gbp)';
+function amountFor_(s, text) {
+  var phrases = s.moneyAfter || [];
+  for (var i = 0; i < phrases.length; i++) {
+    var re = phraseRe_(phrases[i], 'gi'), m;
+    while ((m = re.exec(text)) !== null) {
+      var end = m.index + m[0].length;
+      var a = moneyIn_(text.slice(end, end + 70), false) || moneyIn_(text.slice(Math.max(0, m.index - 30), m.index), true);
+      if (a) return a;
+    }
+  }
+  return '';
+}
+function moneyIn_(s, last) {
+  var re = new RegExp(CUR + '\\s*([\\d,]*\\d(?:\\.\\d{1,2})?)|([\\d,]*\\d(?:\\.\\d{1,2})?)\\s*(?:\\/-|rupees|inr\\b)|\\b(\\d{1,3}(?:,\\d{2,3})+(?:\\.\\d{2})?|\\d+\\.\\d{2})(?!\\.?\\d|[%\\/])', 'gi'), m, got = null;
+  while ((m = re.exec(s)) !== null) {
+    if (/\b(save|cashback|up ?to|off|discount|late (?:fee|payment)|limit|minimum)\b[^.]{0,14}$/i.test(s.slice(0, m.index))) { if (!last) continue; }
+    got = m; if (!last) break;
+  }
+  if (!got) return '';
+  if (last && !got[1]) return '';                       // before the phrase, only trust a currency sign
+  var c = (got[1] || '₹').toLowerCase(), n = parseFloat((got[2] || got[3] || got[4]).replace(/,/g, ''));
+  var sign = /\$|usd/.test(c) ? '$' : /€|eur/.test(c) ? '€' : /£|gbp/.test(c) ? '£' : '₹';
+  return sign + group_(n, sign === '₹');
+}
+function group_(n, indian) {
+  var p = (Math.round(n * 100) / 100).toFixed(2).split('.'), w = p[0];
+  w = indian ? w.replace(/(\d)(?=(\d\d)+\d$)/g, '$1,') : w.replace(/\B(?=(\d{3})+$)/g, ',');
+  return w + (p[1] === '00' ? '' : '.' + p[1]);
+}
+function rupees_(a) { return /^₹/.test(a || '') ? parseFloat(a.slice(1).replace(/,/g, '')) : 0; }
+
+/** The number that tells two bills, bookings or orders apart. */
+function idOf_(s, subject, body) {
+  var ids = s.idAfter || [], text = subject + ' . ' + body;
+  for (var i = 0; i < ids.length; i++) {
+    var re = phraseRe_(ids[i], 'gi'), m;
+    while ((m = re.exec(text)) !== null) {
+      var t = /^\s*(?:\(?(?:no|number|id|is|with|in)\b\.?\)?\s*)*[\s:#.\-]*([A-Za-z0-9][A-Za-z0-9*\-\/.]{2,39})/i.exec(text.slice(m.index + m[0].length, m.index + m[0].length + 60));
+      if (!t) continue;
+      var v = t[1].replace(/[.\-\/]+$/, '');
+      if (/^\d{1,2}[\-\/.]\d{1,2}([\-\/.]\d+)?$/.test(v)) continue;                             // a date
+      if (!/\d/.test(v) && !/^[A-Z]{6}$/.test(v) && !/^[\w\-]+(\.[a-z]{2,})+$/.test(v)) continue;   // a PNR or a domain needs no digit
+      return v.replace(/[^A-Za-z0-9.]/g, '').replace(/^[xX]+(?=\d)/, '').toUpperCase().slice(-24);
+    }
+  }
+  return '';
+}
+
+/** Who or what it is about, in the name you'd say out loud. */
+function nameOf_(s, subject, body, from) {
+  var pats = s.nameFrom || [];
+  var stop = '(?=\\s+(?:on|for|will|has|is|was|from|at|of|using|dated|via|with|and|ends|renews|amount|rs|inr|as|is|per|before|unless|to)\\b|\\s*[.,;:()<|₹$\\[]|\\s+-\\s|$)';
+  for (var i = 0; i < pats.length; i++) {
+    // The words around the name match in any case. The name itself starts with a capital or a digit.
+    var p = pats[i].split('*'), before = p[0].trim(), after = (p[1] || '').trim();
+    var re = new RegExp('(?:^|\\W)' + (before ? anyCase_(words_(before)) + '\\s*:?\\s*' : '') + '([A-Z0-9][\\w+&\'.!-]*(?:\\s+[\\w+&\'!-]+){0,3}?)' + (after ? '\\s+' + anyCase_(words_(after)) + '\\b' : stop));
+    var m = re.exec(subject) || re.exec(body.slice(0, 3000));
+    if (m && !/^(your|the|this|free|premium|next|upcoming|new|id|no|pro|plus|basic|standard|business|team|annual|monthly|yearly)$/i.test(m[1])) return nice_(calm_(m[1]));
+  }
+  return senderName_(from);
+}
+function anyCase_(src) { return src.replace(/\\?[a-z]/gi, function (c) { return c.length > 1 ? c : '[' + c.toLowerCase() + c.toUpperCase() + ']'; }); }
+function nice_(n) {
+  n = n.replace(/\s+(entertainment|services|private|pvt|ltd|limited|llp|inc)\b.*$/i, '').replace(/([^f])\s+india$/i, '$1').replace(/\.(com|in|co)$/i, '');
+  return trunc_(n, 40);
+}
+/** Banks write NETFLIX. A biller's own name, like BESCOM, is left alone. */
+function calm_(n) { return n.length > 4 && n === n.toUpperCase() ? n.toLowerCase().replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); }) : n; }
+function senderName_(from) {
+  var m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(from || ''), name = m ? m[1] : '', mail = m ? m[2] : (from || '');
+  name = name.replace(/\b(no-?reply|do-?not-?reply|notifications?|insta ?alerts?|alerts?|billing|bills?|customer (care|service|support)|support|team|e-?bill|updates?|bookings?|reservations?|orders?|shipping|info)\b/gi, ' ').replace(/^[\s\-|,.@]+|[\s\-|,.@]+$/g, '').replace(/\s+/g, ' ');
+  if (!name || /@/.test(name)) {
+    var parts = (mail.split('@')[1] || mail).split('.').filter(function (p) { return !/^(com|in|co|net|org|io|mail|email|e|info|alerts?|notify|updates?|care|news|bank)$/i.test(p); });
+    name = parts.length ? capital_(parts[parts.length - 1]) : 'Unknown sender';
+  }
+  return nice_(name);
 }
 
 
-/**
- * Picks a painting (in random order) and returns a hero object ready to
- * store in the snapshot - { url, title, artist, year } - or null if every
- * single attempt failed. A missing hero never fails the build; it just
- * means a plainer header until the next one.
- */
-function resolveHeroForBuild_() {
-  var order = HERO_PAINTINGS.slice();
-  // Fisher-Yates: try paintings in random order rather than always falling
-  // back to the same second choice when the first pick's fetch fails.
-  for (var i = order.length - 1; i > 0; i--) {
-    var j = Math.floor(Math.random() * (i + 1));
-    var tmp = order[i]; order[i] = order[j]; order[j] = tmp;
-  }
+/* ==========================================================================
+ * PART 3 - from facts to what you see
+ * ========================================================================== */
 
-  for (var k = 0; k < order.length; k++) {
-    try {
-      return {
-        url: heroSourceUrl_(order[k].file),
-        title: order[k].title,
-        artist: order[k].artist,
-        year: order[k].year
-      };
-    } catch (err) {
-      console.error('Iris: hero fetch failed for "' + order[k].title + '": ' + err);
+/** All facts about the same thing become one item, the newest mail winning. */
+function settle_(facts, now) {
+  var list = Object.keys(facts).map(function (id) { var f = facts[id]; f.m = id; return f; }).sort(function (a, b) { return a.ts - b.ts; });
+  var things = [];
+  list.forEach(function (f) {
+    var t = findThing_(things, f);
+    if (!t) {
+      if (f.q || (f.c && !f.w.length && f.c === 'Paid')) return;               // a receipt for something never seen
+      t = { s: f.s, n: f.n, id: f.id }; things.push(t);
     }
-  }
+    if (f.id && !t.id) t.id = f.id;
+    t.seen = f.ts;
+    if (f.c) { t.c = f.c; t.cts = f.ts; t.u = t.u || f.u; t.j = t.j || f.j; return; }
+    var fresh = t.c && f.w.length ? true : !t.c;
+    if (!fresh) return;                                                         // an undated follow-up doesn't reopen it
+    if (t.c) { t.c = ''; t.w = []; t.a = ''; t.p = 0; }
+    if (f.w.length) { if (t.w && t.w.length && !sameDays_(t.w, f.w)) { t.a = f.a || ''; t.p = 0; } t.w = f.w; }
+    t.a = f.a || t.a || ''; t.p = f.p || t.p || 0; t.x = f.x || 0; t.u = f.u; t.j = f.j; t.w = t.w || [];
+  });
+  return things;
+}
+function sameDays_(a, b) { return a.length === b.length && a.every(function (x, i) { return dayNo_(x.w) === dayNo_(b[i].w); }); }
 
-  console.error('Iris: every hero painting failed to fetch/cache this build.');
+/** Same scope, and the same number, or the same name when a number is missing. */
+function findThing_(things, f) {
+  var same = things.filter(function (t) { return t.s === f.s; }), name = squash_(f.n), i;
+  if (f.id) for (i = same.length - 1; i >= 0; i--) if (same[i].id && (same[i].id === f.id || (same[i].id.length >= 4 && f.id.length >= 4 && (same[i].id.slice(-4) === f.id.slice(-4)) && squash_(same[i].n) === name))) return same[i];
+  var byName = same.filter(function (t) { return squash_(t.n) === name && !(t.id && f.id); });
+  if (byName.length) {
+    var open = byName.filter(function (t) { return !t.c; });
+    if (open.length === 1) return open[0];
+    if (open.length > 1) return f.c && f.a ? open.filter(function (t) { return t.a === f.a; })[0] || null : open[open.length - 1];
+    return byName[byName.length - 1];
+  }
+  // Paid through another app: same amount, and that app's mail names the biller.
+  if (f.c && f.a && f.h) for (i = 0; i < same.length; i++) {
+    var first = squash_(String(same[i].n).split(' ')[0]);
+    if (!same[i].c && same[i].a === f.a && first.length > 2 && f.h.indexOf(first) >= 0) return same[i];
+  }
   return null;
 }
 
-
-/** Wikimedia Commons' direct-image-link endpoint. The page uses this URL
- *  directly, so there is no Drive cache and no stored image blob. */
-function heroSourceUrl_(file) {
-  return 'https://commons.wikimedia.org/wiki/Special:FilePath/' + file;
+/** Facts + your REPEATS + the Done button -> the items, each in one group:
+ *  needs, coming, auto, undated, closed or later. */
+function itemsNow_(props, facts, now) {
+  var done = readJson_(props, K.done, {}), items = [];
+  settle_(facts, now).forEach(function (t) {
+    var s = scopeNamed_(t.s); if (!s) return;
+    if (t.c) { if (now - t.cts < 7 * DAY) items.push(item_(s, t, null, now, t.c)); return; }
+    if (!t.w.length) { items.push(item_(s, t, null, now, '')); return; }
+    t.w.forEach(function (w) { items.push(item_(s, t, w, now, '')); });
+  });
+  repeats_(now).forEach(function (r) {
+    var s = scopeNamed_(r.s);
+    if (s && !items.some(function (i) { return i.scope === r.s && i.when && Math.abs(i.when - r.w[0].w) < 4 * DAY && (squash_(i.name) === squash_(r.n) || (i.amount && i.amount === r.a)); }))
+      items.push(item_(s, r, r.w[0], now, ''));
+  });
+  return items.map(function (i) {
+    if (done[i.id]) { i.group = 'closed'; i.closed = 'Done'; i.undo = true; if (now - done[i.id] > 7 * DAY) i.group = ''; }
+    return i;
+  }).filter(function (i) { return i.group; }).sort(function (a, b) { return (a.when || 9e15) - (b.when || 9e15) || (a.name < b.name ? -1 : 1); });
 }
 
-
-function pickHeroPainting_() {
-  return HERO_PAINTINGS[Math.floor(Math.random() * HERO_PAINTINGS.length)];
-}
-
-
-function heroFallbackSvg_(hero, credit) {
-  var svg = '' +
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900">' +
-      '<defs>' +
-        '<linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
-          '<stop offset="0%" stop-color="#6c7a89"/>' +
-          '<stop offset="50%" stop-color="#c7b59b"/>' +
-          '<stop offset="100%" stop-color="#2c2a26"/>' +
-        '</linearGradient>' +
-        '<radialGradient id="r" cx="50%" cy="42%" r="70%">' +
-          '<stop offset="0%" stop-color="#ffffff" stop-opacity="0.18"/>' +
-          '<stop offset="100%" stop-color="#000000" stop-opacity="0"/>' +
-        '</radialGradient>' +
-      '</defs>' +
-      '<rect width="1600" height="900" fill="url(#g)"/>' +
-      '<rect width="1600" height="900" fill="url(#r)"/>' +
-    '</svg>';
-
-  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-}
-
-
-/** "Hackathons, Events & Placements" - a natural-language join of the
- *  category titles for the hero headline. Always all of them, regardless of
- *  which currently have items; this is what Iris covers, not a summary of
- *  today's mail. */
-function joinTitles_(cats) {
-  var titles = [];
-  for (var i = 0; i < cats.length; i++) titles.push(cats[i].title);
-  if (titles.length === 0) return '';
-  if (titles.length === 1) return titles[0];
-  if (titles.length === 2) return titles[0] + ' &amp; ' + titles[1];
-  return titles.slice(0, -1).join(', ') + ' &amp; ' + titles[titles.length - 1];
-}
-
-
-function renderPage_(meta, sections) {
-  var now = Date.now();
-  var tz = Session.getScriptTimeZone();
-  var builtAt = new Date(meta.builtAt);
-  var stamp = Utilities.formatDate(builtAt, tz, 'h:mm a');
-  var dateLabel = Utilities.formatDate(builtAt, tz, 'd MMM yyyy').toUpperCase();
-  var isStale = (now - meta.builtAt) > STALE_AFTER_HOURS * 60 * 60 * 1000;
-  var hero = meta.hero || null;
-  if (!hero) {
-    var fallbackPainting = pickHeroPainting_();
-    hero = {
-      url: heroSourceUrl_(fallbackPainting.file),
-      title: fallbackPainting.title,
-      artist: fallbackPainting.artist,
-      year: fallbackPainting.year
-    };
+function item_(s, t, w, now, closed) {
+  var when = w ? w.w : null, days = when ? dayNo_(when) - dayNo_(now) : null, past = when && (w.t && s.act !== false ? when < now : days < 0);
+  var i = { id: [s.name, squash_(t.n), t.id || '', when ? dayNo_(when) : 'x' + dayNo_(t.seen || now)].join('|'), scope: s.name, name: t.n, amount: t.a || '', when: when, hasTime: !!(w && w.t), days: days,
+            url: t.u || '', subject: t.j || '', auto: !!t.p, check: !!t.x, closed: closed, act: s.act !== false, number: t.id || '' };
+  var keep = s.keep || 0, warn = s.warn == null ? 3 : s.warn;
+  if (closed) i.group = 'closed';
+  else if (!when) i.group = s.undated && now - t.seen < 21 * DAY ? 'undated' : '';
+  else if (past) {
+    if (i.auto || !keep) { i.group = days >= -3 ? 'closed' : ''; i.closed = s.said || 'Was due'; }
+    else i.group = -days <= keep ? (i.act ? 'needs' : 'coming') : '';
   }
-  var credit = hero ? (hero.title + ', ' + hero.artist + ', ' + hero.year + ' - public domain') : '';
-  var heroFallback = heroFallbackSvg_(hero, credit);
-
-  var body = '';
-  for (var i = 0; i < sections.length; i++) {
-    body += renderSection_(sections[i].cat, sections[i].data, now);
-  }
-
-  return '<style>' + css_() + '</style>' +
-    '<div class="wrap">' +
-      '<div class="hero-row">' +
-        '<span class="side-label">' + escapeHtml_(stamp) + '</span>' +
-        '<div class="hero" style="background-image:url(\'' + escapeHtml_(heroFallback) + '\');background-size:cover;background-position:center;">' +
-          '<img class="hero-img" src="' + escapeHtml_(hero.url) + '" alt="' + escapeHtml_(credit) + '">' +
-          '<span class="hero-credit">' + escapeHtml_(credit) + '</span>' +
-          '<div class="hero-overlay">' +
-            '<h1>Your Daily Brief</h1>' +
-          '</div>' +
-        '</div>' +
-        '<span class="side-label">' + escapeHtml_(dateLabel) + '</span>' +
-      '</div>' +
-      (isStale ? '<p class="stale-note">Stale - has not rebuilt in over ' + STALE_AFTER_HOURS + 'h</p>' : '') +
-      '<div class="content-row">' +
-        '<span class="side-spacer"></span>' +
-        '<div class="content-main">' +
-          body +
-          '<p class="ft">Iris &middot; ' + escapeHtml_(meta.account) + '</p>' +
-        '</div>' +
-        '<span class="side-spacer"></span>' +
-      '</div>' +
-    '</div>';
+  else if (i.auto) i.group = days <= 31 ? 'auto' : 'later';
+  else if (i.act && days <= warn) i.group = 'needs';
+  else i.group = days <= 31 ? 'coming' : 'later';
+  i.line = line_(s, i, now);
+  return i;
 }
 
+/** "₹1,299. Due tomorrow." */
+function line_(s, i, now) {
+  if (i.closed) return i.closed + (i.when ? ' ' + when_(i.when, now, false) : '') + '.';
+  if (!i.when) return (i.amount ? i.amount + '. ' : '') + 'No date in the mail. Open it to check.';
+  var past = i.days < 0 || (i.hasTime && i.act && i.when < now), verb = past ? (s.said || 'Was due') : (s.says || 'Due');
+  if (i.auto) return (i.amount || 'The money') + (past ? ' went out ' : ' goes out on its own ') + when_(i.when, now, false) + '.';
+  return (i.amount ? i.amount + '. ' : '') + verb + ' ' + when_(i.when, now, i.hasTime) + '.';
+}
 
-function renderSection_(cat, data, now) {
-  var newItems = data.newItems || [];
-  var earlierItems = data.earlierItems || [];
-  var total = newItems.length + earlierItems.length;
-
-  var inner;
-  if (total === 0) {
-    inner = '<div class="clear"><p>All clear</p></div>';
-  } else {
-    var counter = { n: 0 };
-    inner = '';
-    if (newItems.length > 0) {
-      inner += renderItems_(newItems, now, counter);
+/** REPEATS: the one that is near now, last or next. */
+function repeats_(now) {
+  return (REPEATS || []).map(function (r) {
+    var s = scopeNamed_(r.scope), d = new Date(now + IST), y = d.getUTCFullYear(), m = d.getUTCMonth(), step = r.month ? 12 : 1;
+    if (!s || !r.day) return null;
+    function at(k) {
+      var mm = r.month ? r.month - 1 : m + k, yy = r.month ? y + k : y, len = new Date(Date.UTC(yy, mm + 1, 0)).getUTCDate();
+      return Date.UTC(yy, mm, Math.min(r.day, len), 9) - IST;
     }
-    if (earlierItems.length > 0) {
-      inner += '<div class="divider">Earlier</div>';
-      inner += renderItems_(earlierItems, now, counter);
+    var done = readJson_(PropertiesService.getUserProperties(), K.done, {}), pick = null;
+    for (var k = -1; k <= 1 && !pick; k++) {
+      var w = at(k), late = dayNo_(now) - dayNo_(w), id = [s.name, squash_(r.name), '', dayNo_(w)].join('|');
+      if (late <= (s.keep || 0) && !(done[id] && late > 0)) pick = w;
     }
-  }
+    return pick && { s: s.name, n: r.name, id: '', a: r.amount || '', w: [{ w: pick, t: 0 }], j: step === 12 ? 'You set this to repeat every year' : 'You set this to repeat every month', u: '' };
+  }).filter(Boolean);
+}
 
-  return '<section class="sec">' +
-    '<div class="sec-hd">' +
-      '<h2>' + escapeHtml_(cat.title) + '</h2>' +
-      '<span class="rule"></span>' +
-      '<span class="count" style="' + badgeStyle_(cat.accent) + '">' + total + '</span>' +
-    '</div>' +
-    inner +
-  '</section>';
+/** What deserves a buzz right now. Each key fires once. */
+function alertsDue_(items, sent, now) {
+  var h = new Date(now + IST).getUTCHours(), quiet = h >= QUIET_FROM || h < QUIET_TO, out = [];
+  items.forEach(function (i) {
+    if (i.group !== 'needs' && !(i.group === 'coming' && !i.act) && i.group !== 'auto') return;
+    var add = function (kind) { if (!sent[i.id + '|' + kind]) out.push({ key: i.id + '|' + kind, kind: kind, item: i }); };
+    var hrs = i.when ? (i.when - now) / HOUR : null;
+    if (i.hasTime && i.act && hrs > 0 && hrs <= HOURS_BEFORE) return add('hours');   // even at night: this is a train at 5 AM
+    if (quiet) return;
+    if (i.group === 'needs' && i.days === 0 && !i.hasTime && h >= LAST_CALL_HOUR) return add('last');
+    if (h <= MORNING_HOUR) return;                                                   // the morning brief covers it
+    if (i.group === 'needs' && !sent[i.id + '|last']) add('warn');
+    if (i.group === 'coming' && i.days === 0) add('today');
+    if (i.group === 'auto' && i.days <= 1) add('money');
+  });
+  return out;
+}
+
+/** Everything the page and the morning mail show, as plain words. Look.gs only
+ *  lays this out, so a new look never touches the engine. */
+function view_(props, now) {
+  var meta = readJson_(props, K.meta, {}), items = itemsNow_(props, getBig_(props, K.facts, {}), now).map(function (i) { return forLook_(i, now); });
+  function g(name) { return items.filter(function (i) { return i.group === name; }); }
+  var v = {
+    needs: g('needs'), coming: g('coming'), auto: g('auto'), undated: g('undated'), later: g('later'), closed: g('closed').reverse().slice(0, 8),
+    dow: fmt_(now, 'EEEE'), date: fmt_(now, 'd MMMM'), greeting: greeting_(now), account: meta.account || '',
+    updated: meta.builtAt ? fmt_(meta.builtAt, 'h:mm a') : '', stale: !!meta.builtAt && now - meta.builtAt > 3 * HOUR,
+    read: meta.read || 0, more: meta.more || 0, notes: [], quiet: false
+  };
+  (meta.failed || []).forEach(function (n) { v.notes.push('Gmail didn\'t answer for ' + n + ' this hour. Iris tries again next hour.'); });
+  (meta.problems || []).forEach(function (p) { v.notes.push(p); });
+  if (v.more) v.notes.push('Still reading your older mail. The rest comes in the next hour.');
+  v.watching = scopesOn_().map(function (s) { return { name: s.name, count: items.filter(function (i) { return i.scope === s.name && i.group !== 'closed'; }).length }; });
+  var week = items.filter(function (i) { return !i.warning && (i.group === 'needs' || i.group === 'coming' || i.group === 'auto') && i.days <= 7; });
+  var sum = week.reduce(function (a, i) { return a + rupees_(i.amount); }, 0);
+  v.total = sum ? '₹' + group_(sum, true) : '';
+  v.quiet = !v.needs.length;
+  v.headline = v.quiet ? 'Nothing needs you today.' : v.needs.length === 1 ? 'One thing needs you.' : v.needs.length + ' things need you.';
+  v.sub = [v.needs[0] ? 'First: ' + first_(v).name + '. ' + first_(v).line : v.coming[0] ? 'Next: ' + v.coming[0].name + '. ' + v.coming[0].line : '',
+           v.total ? v.total + ' to pay in the next 7 days.' : ''].filter(Boolean).join(' ');
+  return v;
+}
+
+/** One item in the words a look needs. Same field names as the mockups. */
+function forLook_(i, now) {
+  var hrs = i.when ? (i.when - now) / HOUR : null;
+  i.org = i.name; i.tag = one_(i.scope);
+  i.day = i.when ? dayWord_(i.when, now) : ''; i.time = i.hasTime ? fmt_(i.when, 'h:mm a') : '';
+  i.d = i.when ? fmt_(i.when, 'd') : ''; i.mon = i.when ? fmt_(i.when, 'MMM') : ''; i.dow = i.when ? fmt_(i.when, 'EEE') : '';
+  i.left = i.days == null ? '' : i.hasTime && hrs > 0 && hrs < 24 ? span_(hrs) : i.days < 0 ? (-i.days) + (i.days === -1 ? ' day late' : ' days late') : i.days === 0 ? 'Today' : i.days === 1 ? '1 day' : i.days + ' days';
+  i.tone = i.days == null ? 'calm' : i.days <= 0 ? 'hot' : i.days <= 2 ? 'warm' : 'calm';
+  i.warning = i.check ? 'Sent from a personal address. Make sure it\'s real before you pay.' : '';
+  return i;
+}
+function one_(name) { return ({ Bills: 'Bill', Subscriptions: 'Subscription', Renewals: 'Renewal', Packages: 'Package' })[name] || name; }
+function greeting_(now) { var h = new Date(now + IST).getUTCHours(); return 'Good ' + (h < 12 ? 'morning' : h < 17 ? 'afternoon' : 'evening'); }
+function span_(h) { var a = Math.floor(h), m = Math.round((h - a) * 60); if (m === 60) { a++; m = 0; } return (a ? a + 'h' : '') + (m ? (a ? ' ' : '') + m + 'm' : '') || 'now'; }
+
+/** The words of the 8 AM mail. */
+function briefMail_(v, url) {
+  var auto = v.auto.filter(function (i) { return i.days <= 1; }), today = v.coming.filter(function (i) { return i.days <= 0; });
+  var rows = v.needs.concat(today, auto), first = first_(v);
+  return { kind: v.quiet ? 'clear' : 'morning', title: v.headline, subject: v.quiet ? 'All clear today' : v.headline.replace(/\.$/, '') + ', first is ' + first.name,
+           intro: v.quiet && !rows.length ? (v.coming[0] ? 'Next up is ' + v.coming[0].name + '. ' + v.coming[0].line : 'Nothing is due. Enjoy the quiet.') : v.total ? v.total + ' to pay in the next 7 days.' : '',
+           items: rows, button: url ? { label: 'Open Iris', url: url } : null, mark: MARK,
+           text: rows.map(plainRow_).join('\n') || 'Nothing is due.' };
+}
+/** The first real thing. A mail that may be fake doesn't get the top line. */
+function first_(v) { return v.needs.filter(function (i) { return !i.warning; })[0] || v.needs[0]; }
+function plainRow_(i) { return '- ' + i.name + ': ' + i.line + (i.warning ? ' ' + i.warning : ''); }
+
+/** The words of an alert. Several at once share one mail. */
+function alertMail_(due, now) {
+  var items = due.map(function (d) { return forLook_(d.item, now); }), a = items[0], k = due[0].kind;
+  var title = items.length > 1 ? items.length + ' things to know about' : a.warning ? 'Is this one real?' : a.name + (k === 'hours' ? ' in ' + a.left : k === 'last' ? ' is still open' : '');
+  var subject = items.length > 1 ? items.length + ' things: ' + items.slice(0, 3).map(function (i) { return i.name; }).join(', ') : a.name + ': ' + (a.warning ? 'check it\'s real before you pay' : k === 'hours' ? 'in ' + a.left : a.line.replace(/\.$/, ''));
+  return { kind: k, title: title, subject: subject, intro: k === 'last' && items.length === 1 && !a.warning ? 'Already sorted? Open Iris and press Done.' : '', items: items,
+           button: items.length === 1 && a.url ? { label: 'Open the mail', url: a.url } : pageUrl_() ? { label: 'Open Iris', url: pageUrl_() } : null, mark: MARK,
+           text: items.map(plainRow_).join('\n') };
 }
 
 
-function renderItems_(items, now, counter) {
-  var out = '';
-  for (var i = 0; i < items.length; i++) {
-    counter.n++;
-    var it = items[i];
-    var num = (counter.n < 10 ? '0' : '') + counter.n;
-    var cls = 'card' + (it.unread ? '' : ' card-read');
+/* ==========================================================================
+ * PART 4 - the page. Reads what was saved, never Gmail.
+ * ========================================================================== */
 
-    out += '<article class="' + cls + '">' +
-      '<span class="num">' + num + '</span>' +
-      '<div class="card-body">' +
-        '<a class="subj" href="' + escapeHtml_(it.url) + '" target="_blank" rel="noopener">' +
-          escapeHtml_(it.subject) +
-        '</a>' +
-        '<div class="meta">' +
-          escapeHtml_(it.sender) +
-          '<span class="sep"></span>' +
-          escapeHtml_(relativeTime_(it.ts, now)) +
-        '</div>' +
-        (it.snippet ? '<p class="snip">' + escapeHtml_(it.snippet) + '</p>' : '') +
-      '</div>' +
-    '</article>';
-  }
+function doGet() {
+  var props = PropertiesService.getUserProperties(), html;
+  if (!isOwner_()) html = lookMessage_('This page is private', 'Sign in with the Google account that runs Iris. If this is your own account, set ONLY_ME to false in Scopes.gs and make sure the web app is set to Only myself.');
+  else if (!props.getProperty(K.meta)) html = lookMessage_('No brief yet', 'Your first one lands within the hour.');
+  else html = lookPage_(view_(props, Date.now()));
+  return HtmlService.createHtmlOutput(html).setTitle('Iris').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+/** The Done and Undo buttons on the page. */
+function markDone(id, undo) {
+  if (!isOwner_()) throw new Error('This page is private.');
+  var lock = LockService.getScriptLock(); lock.waitLock(20e3);
+  try {
+    var props = PropertiesService.getUserProperties(), done = readJson_(props, K.done, {});
+    id = String(id).slice(0, 200);
+    if (undo) delete done[id]; else done[id] = Date.now();
+    props.setProperty(K.done, JSON.stringify(newest_(done, 100)));
+    return true;
+  } finally { lock.releaseLock(); }
+}
+
+function isOwner_() {
+  if (!ONLY_ME) return true;
+  try { return Session.getActiveUser().getEmail() === Session.getEffectiveUser().getEmail(); } catch (e) { return false; }
+}
+
+
+/* ==========================================================================
+ * PART 5 - setup and trying things out
+ * ========================================================================== */
+
+/** Run this once. */
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (['buildBrief', 'morningBrief'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('buildBrief').timeBased().everyHours(1).create();
+  ScriptApp.newTrigger('morningBrief').timeBased().atHour(MORNING_HOUR).nearMinute(5).everyDays(1).inTimezone('Asia/Kolkata').create();
+  mailMe_({ kind: 'test', title: 'Iris is on', subject: 'Iris is on', intro: 'Your bills, renewals, trips and packages will show up here. The morning brief comes at ' + MORNING_HOUR + ' AM.', items: [], button: null, mark: MARK, text: 'Iris is on.' });
+  buildBrief();
+}
+
+/** Shows what the scope named in TRY would catch. Saves and sends nothing. */
+function tryScope() {
+  checkScopes_().forEach(function (p) { console.log('Check this: ' + p); });
+  var s = SCOPES.filter(function (x) { return x.name.toLowerCase() === String(TRY).toLowerCase(); })[0];
+  if (!s) { console.log('No scope is called "' + TRY + '". Set TRY to one of: ' + SCOPES.map(function (x) { return x.name; }).join(', ')); return; }
+  var was = s.on, caught = 0, looked = 0; s.on = true;
+  try {
+    var threads = GmailApp.search(queryFor_(s, s.lookBack || 45), 0, 50), all = GmailApp.getMessagesForThreads(threads);
+    all.forEach(function (msgs, t) {
+      msgs.forEach(function (msg) {
+        looked++;
+        var f = readMail_({ subject: msg.getSubject() || '', from: msg.getFrom() || '', body: bodyOf_(msg), ts: msg.getDate().getTime(), url: '' });
+        if (!f || f.s !== s.name) { console.log('   skipped' + (f ? ' (goes to ' + f.s + ')' : '') + ': ' + trunc_(msg.getSubject(), 70)); return; }
+        caught++;
+        console.log('CAUGHT: ' + f.n + (f.a ? ', ' + f.a : '') + (f.w.length ? ', ' + f.w.map(function (w) { return fmt_(w.w, w.t ? 'd MMM yyyy h:mm a' : 'd MMM yyyy'); }).join(' and ') : '') + (f.c ? ', closes it: ' + f.c : '') + '  <- ' + f.j);
+      });
+    });
+    console.log(s.name + ': caught ' + caught + ' of the ' + looked + ' mails that mention it.');
+  } finally { s.on = was; }
+}
+
+/** Forgets everything Iris saved. Your mail and labels stay. */
+function startOver() {
+  var props = PropertiesService.getUserProperties();
+  Object.keys(props.getProperties()).forEach(function (k) { if (k.indexOf('after.') === 0) props.deleteProperty(k); });
+  console.log('Iris: cleared. Run buildBrief to read your mail again.');
+}
+
+/** Mistakes in Scopes.gs, said plainly. */
+function checkScopes_() {
+  var out = [], seen = {}, lists = ['words', 'from', 'never', 'dateAfter', 'moneyAfter', 'idAfter', 'nameFrom', 'paysItself'];
+  SCOPES.forEach(function (s, i) {
+    var n = s && s.name;
+    if (!n) { out.push('Block ' + (i + 1) + ' in Scopes.gs has no name.'); return; }
+    if (seen[n]) out.push('Two blocks in Scopes.gs are called ' + n + '. Rename one.');
+    seen[n] = 1;
+    if (!s.words || !s.words.length) out.push(n + ' has no words, so it can\'t find any mail.');
+    lists.forEach(function (l) {
+      if (s[l] && !Array.isArray(s[l])) out.push(n + ': ' + l + ' needs square brackets, like [\'one\', \'two\'].');
+      else if (s[l] && s[l].some(function (w) { return typeof w !== 'string' || !w.trim(); })) out.push(n + ': ' + l + ' has an empty entry.');
+    });
+    if (s.on && !(s.dateAfter || []).length && !s.undated) out.push(n + ' has no dateAfter, so it can\'t tell when things are due.');
+  });
+  (REPEATS || []).forEach(function (r) {
+    if (!scopeNamed_(r.scope)) out.push('The repeat "' + r.name + '" points to ' + r.scope + ', which isn\'t switched on.');
+    else if (!(r.day >= 1 && r.day <= 31)) out.push('The repeat "' + r.name + '" needs a day from 1 to 31.');
+  });
   return out;
 }
 
 
-/** Shown before the very first buildBrief() has run. */
-function renderEmptyShell_() {
-  return '<style>' + css_() + '</style>' +
-    '<div class="wrap">' +
-      '<p class="eyebrow">Your Daily Brief</p>' +
-      '<h1 class="empty-h1">Daily Brief</h1>' +
-      '<div class="clear">' +
-        '<p>No brief yet</p>' +
-        '<p class="clear-hint">Run buildBrief() once in the Apps Script editor to populate this page.</p>' +
-      '</div>' +
-      '<p class="ft">Iris &middot; ' + escapeHtml_(getAccountEmail_()) + '</p>' +
-    '</div>';
-}
-
-
-/**
- * "2h ago". Computed HERE, at render time - deliberately not stored in the
- * snapshot. If the builder baked in "2h ago", a page opened three hours after
- * the build would still claim "2h ago" and quietly lie about how fresh the
- * mail is. Storing epoch ms and deriving on render costs nothing and stays
- * honest no matter when you open the page.
- */
-function relativeTime_(ts, now) {
-  var secs = Math.max(0, Math.floor((now - ts) / 1000));
-  if (secs < 60) return 'just now';
-  var mins = Math.floor(secs / 60);
-  if (mins < 60) return mins + 'm ago';
-  var hrs = Math.floor(mins / 60);
-  if (hrs < 24) return hrs + 'h ago';
-  return Math.floor(hrs / 24) + 'd ago';
-}
-
-
-/**
- * Subjects and sender names arrive from strangers running mass mailers. They
- * are untrusted text and go straight into HTML, so every single interpolated
- * value gets escaped. Not optional.
- */
-function escapeHtml_(str) {
-  return String(str == null ? '' : str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-
-/** Tints the item count with the category accent, as plain text - no pill,
- *  no background fill. */
-function badgeStyle_(accent) {
-  var hex = /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : '#888888';
-  return 'color:' + hex;
-}
-
-
-/**
- * All styling, inline. No CDN dependency for layout or icons, no client JS -
- * the page still renders from the snapshot alone. Two deliberate exceptions:
- * the hero painting (a real Wikimedia image fetch) and this @import for the
- * two display faces (Archivo / Instrument Serif) the editorial look needs -
- * system fonts can't reproduce the italic-serif-as-accent-type treatment.
- * Both fail gracefully: a slow font or image load never blocks the text
- * underneath from being legible immediately.
- */
-function css_() {
-  return [
-    '@import url(\'https://fonts.googleapis.com/css2?family=Archivo:ital,wght@0,500;0,600;0,700;0,800;1,600&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,600;1,700&display=swap\');',
-
-    ':root{',
-      '--bg:#e8e6e1;--card:#f7f4ee;--ink:#131211;--ink-2:#57534a;--ink-3:#a39683;',
-      '--line:rgba(19,18,17,0.12);--shadow:0 20px 50px rgba(20,18,14,0.15);',
-    '}',
-    '@media (prefers-color-scheme:dark){:root{',
-      '--bg:#15130f;--card:#211d17;--ink:#f3ede0;--ink-2:#c9bda3;--ink-3:#8f8570;',
-      '--line:rgba(255,255,255,0.1);--shadow:0 20px 50px rgba(0,0,0,0.4);',
-    '}}',
-
-    '*{box-sizing:border-box;margin:0;padding:0;min-width:0}',
-    'html{overflow-x:hidden}',
-    'body{',
-      'min-height:100vh;background:var(--bg);color:var(--ink);overflow-wrap:anywhere;',
-      'font-family:\'Archivo\',-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;',
-      '-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;',
-      'font-feature-settings:"tnum" 1;line-height:1.5;',
-    '}',
-
-    /* min-width:0 overrides the flex/grid default of min-width:auto, which is
-     * what lets a long sender name, subject, or snippet wrap instead of
-     * forcing the page wider than the viewport; overflow-wrap:anywhere then
-     * wraps mid-word if one single unbroken token is still too wide. */
-
-    '.wrap{width:min(1600px,calc(100vw - 24px));margin:0 auto;padding:22px 12px 56px;overflow-x:hidden}',
-    '@media (min-width:740px){.wrap{',
-      'margin:0 auto;padding:32px 28px 60px;',
-    '}}',
-
-    '.eyebrow{',
-      'text-align:center;font-size:11px;font-weight:700;letter-spacing:0.12em;',
-      'text-transform:uppercase;color:var(--ink-3);margin-bottom:20px;',
-    '}',
-
-    /* Hero */
-    '.hero-row{display:grid;grid-template-columns:24px 1fr 24px;align-items:center;gap:10px}',
-    '@media (min-width:520px){.hero-row{grid-template-columns:40px 1fr 40px;gap:16px}}',
-    '.side-label{',
-      'writing-mode:vertical-rl;font-family:\'Archivo\',sans-serif;font-weight:800;',
-      'font-size:16px;letter-spacing:0.03em;color:var(--ink);justify-self:center;',
-      'white-space:nowrap;transform:rotate(180deg);transform-origin:center;',
-    '}',
-    '@media (min-width:520px){.side-label{font-size:20px}}',
-    '@media (min-width:1100px){.side-label{font-size:22px;letter-spacing:0.04em}}',
-    '.hero{position:relative;border-radius:4px;overflow:hidden;width:100%;height:clamp(280px,36vw,500px);background:var(--line)}',
-    '.hero-img{width:100%;height:100%;object-fit:cover;display:block}',
-    '.hero-credit{',
-      'position:absolute;left:10px;bottom:8px;font-size:10px;color:rgba(255,255,255,0.75);',
-      'text-shadow:0 1px 3px rgba(0,0,0,0.6);',
-    '}',
-    '.hero-overlay{',
-      'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;',
-      'pointer-events:none;padding:0 16px;',
-    '}',
-    '.hero-overlay h1{',
-      'font-family:\'Cormorant Garamond\',Georgia,serif;font-style:italic;font-weight:700;',
-      'font-size:46px;color:#d9aa2f;text-shadow:0 2px 7px rgba(0,0,0,0.6);',
-      'text-align:center;line-height:0.98;letter-spacing:0.01em;',
-    '}',
-    '@media (min-width:520px){.hero-overlay h1{font-size:62px}}',
-    '@media (min-width:740px){.hero-overlay h1{font-size:82px;text-shadow:0 3px 10px rgba(0,0,0,0.62)}}',
-
-    '.stale-note{',
-      'text-align:center;font-size:11.5px;color:var(--ink-3);margin-top:12px;',
-    '}',
-
-    '.sep{',
-      'display:inline-block;width:3px;height:3px;border-radius:50%;',
-      'background:var(--ink-3);margin:0 8px;vertical-align:middle;opacity:0.8;',
-    '}',
-
-    /* Section */
-    '.content-row{display:grid;grid-template-columns:24px minmax(0,1fr) 24px;align-items:start;gap:10px;margin-top:26px}',
-    '@media (min-width:520px){.content-row{grid-template-columns:40px minmax(0,1fr) 40px;gap:16px}}',
-    '.side-spacer{display:block}',
-    '.content-main{min-width:0;width:100%}',
-    '.sec{margin-top:44px;width:100%;max-width:none}',
-    '.sec-hd{display:flex;align-items:baseline;gap:12px;margin-bottom:18px;width:100%}',
-    '.sec h2{',
-      'font-family:\'Instrument Serif\',Georgia,serif;font-style:italic;font-weight:400;',
-      'font-size:22px;color:var(--ink);white-space:nowrap;',
-    '}',
-    '@media (min-width:520px){.sec h2{font-size:26px}}',
-    '.rule{height:1px;flex:1;background:var(--line)}',
-    '.count{font-size:13px;font-weight:800;font-family:\'Archivo\',sans-serif;font-variant-numeric:tabular-nums}',
-    '.divider{',
-      'font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;',
-      'color:var(--ink-3);margin:22px 0 12px;',
-    '}',
-
-    /* Item */
-    '.card{display:grid;grid-template-columns:24px 1fr;gap:12px;padding:16px 0;border-top:1px solid var(--line)}',
-    '@media (min-width:520px){.card{grid-template-columns:28px 1fr;gap:14px}}',
-    '@media (min-width:1100px){.card{grid-template-columns:32px minmax(0,1fr);gap:18px;padding:18px 0}}',
-    '.card:first-of-type{border-top:2px solid var(--ink)}',
-    '.card-read{opacity:0.6}',
-    '.card-body{width:100%;max-width:none}',
-    '.num{',
-      'font-family:\'Archivo\',sans-serif;font-weight:700;font-size:12px;',
-      'color:var(--ink-3);padding-top:2px;',
-    '}',
-    '.subj{',
-      'display:block;font-family:\'Archivo\',sans-serif;font-weight:700;font-size:16px;',
-      'letter-spacing:-0.008em;line-height:1.35;color:var(--ink);text-decoration:none;',
-    '}',
-    '@media (min-width:1100px){.subj{font-size:18px;line-height:1.45}}',
-    '@media (hover:hover){.subj:hover{text-decoration:underline;text-underline-offset:3px}}',
-    '.meta{margin-top:7px;font-size:12px;color:var(--ink-3);font-weight:600;width:100%;max-width:none}',
-    '.snip{margin-top:8px;font-size:13.5px;color:var(--ink-2);line-height:1.6;width:100%;max-width:none}',
-
-    /* Empty state */
-    '.clear{padding:20px 0 4px}',
-    '.clear p{font-size:13.5px;color:var(--ink-3)}',
-    '.clear-hint{margin-top:6px;font-size:12.5px;opacity:0.85}',
-    '.empty-h1{',
-      'font-family:\'Archivo\',sans-serif;font-weight:800;font-size:32px;',
-      'letter-spacing:-0.02em;color:var(--ink);margin-bottom:24px;',
-    '}',
-
-    '.ft{',
-      'text-align:center;margin-top:48px;font-family:\'Instrument Serif\',Georgia,serif;',
-      'font-style:italic;font-size:14px;color:var(--ink-3);',
-    '}'
-  ].join('');
-}
-
-
 /* ==========================================================================
- * PART 3 - setup & maintenance
+ * PART 6 - small helpers
  * ========================================================================== */
 
-/**
- * Run this ONCE, by hand, after pasting the file in. Safe to re-run any time -
- * for instance after changing the schedule strategy.
- */
-function setupTriggers() {
-  // Only remove Iris's own triggers. If this project ever gains another
-  // scheduled function, blindly deleting every trigger would silently kill it.
-  var existing = ScriptApp.getProjectTriggers();
-  var removed = 0;
-  for (var i = 0; i < existing.length; i++) {
-    if (existing[i].getHandlerFunction() === 'buildBrief') {
-      ScriptApp.deleteTrigger(existing[i]);
-      removed++;
-    }
-  }
-
-  var tz = Session.getScriptTimeZone();
-  ScriptApp.newTrigger('buildBrief')
-    .timeBased()
-    .everyHours(1)
-    .inTimezone(tz)
-    .create();
-
-  console.log('Iris: removed ' + removed + ' old trigger(s), installed ' +
-              '1 hourly trigger in ' + tz + '. The page header always shows the ' +
-              'real build time.');
+function scopesOn_() { return SCOPES.filter(function (s) { return s && s.name && s.on && Array.isArray(s.words) && s.words.length; }); }
+function scopeNamed_(n) { return scopesOn_().filter(function (s) { return s.name === n; })[0] || null; }
+function finishedWords_(s) { var out = [], f = s.finished || {}; for (var k in f) out = out.concat(f[k]); return out; }
+function rulesStamp_() {
+  var s = JSON.stringify([SCOPES, NEVER, MONTH_FIRST]), h = 0;
+  for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return s.length + '.' + h;
 }
 
-
-/**
- * Debug helper. Wipes the snapshot and the window pointer, so the next
- * buildBrief() behaves exactly like a first run (everything in the last
- * WINDOW_HOURS shows up as "new"). Does not touch your mail or labels.
- */
-function resetBrief() {
-  var props = PropertiesService.getUserProperties();
-  props.deleteProperty(PROP_META);
-  props.deleteProperty(PROP_LAST_BUILD);
-  for (var i = 0; i < CATEGORIES.length; i++) {
-    props.deleteProperty(PROP_CAT_PREFIX + CATEGORIES[i].key);
-  }
-  console.log('Iris: snapshot cleared. Run buildBrief() to rebuild.');
+/** "auto debit" also matches "auto-debit" and "auto  debit", as whole words. */
+function words_(p) { return p.trim().split(/[\s\-]+/).map(function (w) { return w.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&'); }).join('[\\s\\-]*'); }
+var RE_CACHE = {};
+function phraseRe_(p, flags) {
+  var k = flags + p;
+  if (!RE_CACHE[k]) RE_CACHE[k] = new RegExp((/^\w/.test(p) ? '\\b' : '') + words_(p) + (/\w$/.test(p) ? '\\b' : ''), flags);
+  RE_CACHE[k].lastIndex = 0;
+  return RE_CACHE[k];
 }
+function has_(list, text) { return (list || []).some(function (p) { return phraseRe_(p, 'i').test(text); }); }
+function count_(list, text) { return (list || []).filter(function (p) { return phraseRe_(p, 'i').test(text); }).length; }
+function hasPart_(list, from) { from = String(from || '').toLowerCase(); return (list || []).some(function (p) { return from.indexOf(p.toLowerCase()) >= 0; }); }
+
+function dayNo_(ts) { return Math.floor((ts + IST) / DAY); }
+function dayWord_(ts, now) {
+  var d = dayNo_(ts) - dayNo_(now);
+  return d === 0 ? 'today' : d === 1 ? 'tomorrow' : d === -1 ? 'yesterday' : d > 1 && d < 7 ? 'on ' + fmt_(ts, 'EEEE') : 'on ' + fmt_(ts, 'd MMM');
+}
+function when_(ts, now, hasTime) { return dayWord_(ts, now) + (hasTime ? ' at ' + fmt_(ts, 'h:mm a') : ''); }
+function fmt_(ts, p) { return Utilities.formatDate(new Date(ts), 'Asia/Kolkata', p); }
+
+/** Text from a mail made fit to show and to search: no links, tags, codes or invisible padding. */
+function clean_(s) {
+  var named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: ' ', rsquo: '\u2019', lsquo: '\u2018', ndash: '-', mdash: '-', hellip: '...', rupee: '₹', inr: '₹' };
+  return String(s == null ? '' : s)
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, function (m, e) {
+      if (e[0] === '#') { var n = /x/i.test(e[1]) ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : ''; }
+      return Object.prototype.hasOwnProperty.call(named, e.toLowerCase()) ? named[e.toLowerCase()] : m;
+    })
+    .replace(/<?(?:https?:\/\/|www\.)[^\s<>"')\]]+>?/gi, ' ')
+    .replace(/<\/?[a-z][^>]*>/gi, ' ')
+    .replace(/[\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2800\u3164\ufeff\uffa0\u00ad]/g, '')
+    .replace(/[*_|]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function squash_(s) { return String(s || '').toLowerCase().replace(/\b(india|ltd|limited|pvt|private|bank|credit cards?|cards?|premium)\b/g, '').replace(/[^a-z0-9]/g, ''); }
+function trunc_(s, n) { s = clean_(s); if (s.length <= n) return s; var c = s.slice(0, n - 1), sp = c.lastIndexOf(' '); return (sp > n * 0.6 ? c.slice(0, sp) : c) + '…'; }
+function capital_(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+function esc_(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+
+/** Keep a fact until its last date is a month gone, or two months if it has none. */
+function pruneFacts_(facts, now) {
+  var out = {}, ids = Object.keys(facts).filter(function (id) {
+    var f = facts[id], last = f.w.length ? f.w[f.w.length - 1].w : 0;
+    return last ? now - last < 30 * DAY : now - f.ts < 60 * DAY;
+  }).sort(function (a, b) { return facts[b].ts - facts[a].ts; }).slice(0, 600);
+  ids.forEach(function (id) { out[id] = facts[id]; delete out[id].m; });
+  return out;
+}
+function newest_(m, keep) { var o = {}; Object.keys(m).sort(function (a, b) { return m[b] - m[a]; }).slice(0, keep).forEach(function (k) { o[k] = m[k]; }); return o; }
+function readJson_(props, k, dflt) { try { var v = props.getProperty(k); return v ? JSON.parse(v) : dflt; } catch (e) { return dflt; } }
+
+/** Google allows 9 KB per saved value, so bigger things are saved in pieces. */
+function putBig_(props, k, obj) {
+  var s = JSON.stringify(obj).replace(/[\u0080-\uffff]/g, function (c) { return '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4); });
+  var n = Math.ceil(s.length / 8000), old = +(props.getProperty(k + 'n') || 0), set = {};
+  for (var i = 0; i < n; i++) set[k + i] = s.slice(i * 8000, (i + 1) * 8000);
+  set[k + 'n'] = String(n);
+  props.setProperties(set);
+  for (var j = n; j < old; j++) props.deleteProperty(k + j);
+}
+function getBig_(props, k, dflt) {
+  var n = +(props.getProperty(k + 'n') || 0), s = '';
+  for (var i = 0; i < n; i++) s += props.getProperty(k + i) || '';
+  try { return s ? JSON.parse(s) : dflt; } catch (e) { return dflt; }
+}
+function getAccountEmail_() { return Session.getEffectiveUser().getEmail(); }
+function pageUrl_() { try { return ScriptApp.getService().getUrl() || ''; } catch (e) { return ''; } }
