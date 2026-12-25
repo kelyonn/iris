@@ -140,6 +140,18 @@ g.box.SCOPES.filter(function (s) { return s.name === 'Library'; })[0].never = ['
 g.box.buildBrief();
 check('a new "never" takes it away again', g.view().needs.length, 0);
 
+// 3b. The morning mail comes only when something is due.
+g = google([], ist('2026-12-28 07:30')); g.box.buildBrief(); g.box.morningBrief();
+check('nothing due: no morning mail', g.sent.length, 0);
+g.box.ALL_CLEAR_MAIL = true; g.box.morningBrief();
+check('unless you ask for one', g.sent.map(function (m) { return m.subject; }), ['All clear today']);
+g = google([{ at: '2026-12-26 10:00', from: 'Airbnb <automated@airbnb.com>', subject: 'Reservation confirmed for Goa', body: 'Your reservation is confirmed. Check-in Friday, January 29, 2027 2:00 PM.' }], ist('2026-12-28 07:30')); g.box.buildBrief(); g.box.morningBrief();
+check('something a month away: still no mail', g.sent.length, 0);
+g = google([{ at: '2026-12-26 10:00', from: 'BESCOM <noreply@bescom.co.in>', subject: 'BESCOM Electricity Bill', body: 'Last date to pay: 30.12.2026. Net payable Rs.1,146/-' }], ist('2026-12-28 07:30')); g.box.buildBrief(); g.box.morningBrief();
+check('a bill due in 2 days: one mail', g.sent.map(function (m) { return m.subject; }), ['One thing needs you, first is BESCOM']);
+g = google([{ at: '2026-12-26 14:00', from: 'Amazon <a@amazon.in>', subject: 'Your order has shipped', body: 'Your package has shipped. Arriving 28 Dec 2026.' }], ist('2026-12-28 07:30')); g.box.buildBrief(); g.box.morningBrief();
+check('a package today: one mail that says so', g.sent.map(function (m) { return m.subject; }), ['Amazon: Arrives today']);
+
 // 4. Things that never send a mail.
 g = google([], ist('2027-01-31 10:00'));
 g.box.REPEATS.push({ scope: 'Rent', name: 'Rent', amount: '₹18,000', day: 5 }, { scope: 'Rent', name: 'Maid', day: 31 }, { scope: 'Insurance', name: 'Bike insurance', day: 12, month: 2 });

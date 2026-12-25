@@ -10,7 +10,8 @@
  *
  *   buildBrief()    hourly. Reads new mail, labels it, saves what it found,
  *                   sends an alert if something just became urgent.
- *   morningBrief()  8 AM. One mail to yourself with the day in it.
+ *   morningBrief()  8 AM. One mail to yourself with the day in it. Sends
+ *                   nothing when nothing is due.
  *   doGet()         the page. Reads what was saved, never Gmail, so it opens
  *                   at once. No GmailApp call may ever run inside doGet().
  *
@@ -134,7 +135,7 @@ function queryFor_(s, days) {
   return 'newer_than:' + days + 'd -in:chat -in:trash -in:sent -"sent by iris" (' + words.join(' OR ') + ')';
 }
 
-/** 8 AM. One mail with the day in it. */
+/** 8 AM. One mail with the day in it, only if there is something to say. */
 function morningBrief() {
   var lock = LockService.getScriptLock();
   lock.tryLock(300e3);                    // an hourly run may still be busy. Send the brief either way.
@@ -146,6 +147,7 @@ function brief_(now) {
   if (!props.getProperty(K.meta)) return;
   var v = view_(props, now);
   var m = briefMail_(v, pageUrl_());
+  if (!m.items.length && !ALL_CLEAR_MAIL) { console.log('Iris: nothing is due, so no morning mail today.'); return; }
   if (!mailMe_(m)) return;
   // What the brief just told you doesn't need an alert of its own.
   var sent = readJson_(props, K.sent, {});
@@ -593,7 +595,7 @@ function span_(h) { var a = Math.floor(h), m = Math.round((h - a) * 60); if (m =
 function briefMail_(v, url) {
   var auto = v.auto.filter(function (i) { return i.days <= 1; }), today = v.coming.filter(function (i) { return i.days <= 0; });
   var odd = v.needs.filter(function (i) { return i.warning; }), rows = v.needs.filter(function (i) { return !i.warning; }).concat(today, auto, odd), first = first_(v);
-  return { kind: v.quiet ? 'clear' : 'morning', title: v.headline, subject: v.quiet ? 'All clear today' : v.headline.replace(/\.$/, '') + ', first is ' + first.name,
+  return { kind: v.quiet ? 'clear' : 'morning', title: v.headline, subject: v.quiet ? (rows[0] ? rows[0].name + ': ' + rows[0].line.replace(/\.$/, '') : 'All clear today') : v.headline.replace(/\.$/, '') + ', first is ' + first.name,
            intro: v.quiet && !rows.length ? (v.coming[0] ? 'Next up is ' + v.coming[0].name + '. ' + v.coming[0].line : 'Nothing is due. Enjoy the quiet.') : v.total ? v.total + ' to pay in the next 7 days.' : '',
            items: rows, button: url ? { label: 'Open Iris', url: url } : null, mark: MARK,
            text: rows.map(plainRow_).join('\n') || 'Nothing is due.' };

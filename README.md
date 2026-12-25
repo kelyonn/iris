@@ -35,7 +35,7 @@ The college version lives on [`main`](https://github.com/kelyonn/iris/tree/main)
 
 Anything can also be closed with **Done** on the page. Each kind gets its own Gmail label, like `Auto/Bills`.
 
-**When it writes to you:** a brief at 8 AM, one alert when something new turns urgent, one last call at 6 PM for anything still open that day, and one four hours before a trip. Nothing between 11 PM and 7 AM, except a trip about to start.
+**When it writes to you:** a brief at 8 AM on days when something is due, one alert when something new turns urgent, one last call at 6 PM for anything still open that day, and one four hours before a trip. Nothing between 11 PM and 7 AM, except a trip about to start.
 
 ## Switch it on
 

@@ -194,6 +194,7 @@ var YOUR_NAME = 'Kalyan';
 
 /** When Iris may mail you. 24-hour clock, India time. */
 var MORNING_HOUR = 8;               // the morning brief
+var ALL_CLEAR_MAIL = false;         // true to get one on days with nothing due too
 var LAST_CALL_HOUR = 18;            // one more reminder for anything due today and still open
 var HOURS_BEFORE = 4;               // a trip with a time gets one more this many hours before
 var QUIET_FROM = 23, QUIET_TO = 7;  // no alerts in between, except a trip about to start
