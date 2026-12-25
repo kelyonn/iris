@@ -134,6 +134,8 @@ check('off: not watched', g.view().needs.length, 0);
 g.box.SCOPES.filter(function (s) { return s.name === 'Library'; })[0].on = true;
 g.box.buildBrief();
 check('on: found in older mail by itself', g.view().needs.map(function (i) { return i.org + ': ' + i.line; }), ['City Library: Return on Wednesday.']);
+var old = google([], ist('2026-12-28 10:00')); Object.keys(g.store).forEach(function (k) { old.store[k] = g.store[k]; });
+check('the page shows it with no new deployment', /City Library/.test(old.box.doGet().html), true);
 g.box.SCOPES.filter(function (s) { return s.name === 'Library'; })[0].never = ['library loan'];
 g.box.buildBrief();
 check('a new "never" takes it away again', g.view().needs.length, 0);

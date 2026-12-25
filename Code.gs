@@ -35,7 +35,7 @@ var IST = 5.5 * HOUR;                     // India has no daylight saving
 var MARK = 'Sent by Iris, your life admin radar';   // Iris finds and tidies its own mail by this line
 var MAX_THREADS = 100;                    // per scope, per run
 var TIME_BUDGET = 4.5 * 60e3;             // Google stops a script at 6 minutes
-var K = { facts: 'after.facts.', meta: 'after.meta', done: 'after.done', sent: 'after.sent', todo: 'after.todo', rules: 'after.rules' };
+var K = { facts: 'after.facts.', meta: 'after.meta', done: 'after.done', sent: 'after.sent', todo: 'after.todo', rules: 'after.rules', scopes: 'after.scopes.' };
 
 
 /* ==========================================================================
@@ -64,6 +64,7 @@ function build_(now, quietly) {
     todo = on.map(function (s) { return s.name; });
     props.setProperty(K.rules, rules);
   }
+  putBig_(props, K.scopes, { scopes: SCOPES, repeats: REPEATS });   // for the page, see doGet()
   var names = on.map(function (s) { return s.name; });
   todo = todo.filter(function (n) { return names.indexOf(n) >= 0; });
   Object.keys(facts).forEach(function (id) { if (names.indexOf(facts[id].s) < 0) delete facts[id]; });
@@ -620,7 +621,13 @@ function doGet() {
   var props = PropertiesService.getUserProperties(), html;
   if (!isOwner_()) html = lookMessage_('This page is private', 'Sign in with the Google account that runs Iris. If this is your own account, set ONLY_ME to false in Scopes.gs and make sure the web app is set to Only myself.');
   else if (!props.getProperty(K.meta)) html = lookMessage_('No brief yet', 'Your first one lands within the hour.');
-  else html = lookPage_(view_(props, Date.now()));
+  else {
+    // The page runs the version you last deployed, so it takes the settings the
+    // hourly run saved. That way a kind you add shows up with no new deployment.
+    var saved = getBig_(props, K.scopes, null);
+    if (saved) { SCOPES = saved.scopes; REPEATS = saved.repeats; }
+    html = lookPage_(view_(props, Date.now()));
+  }
   return HtmlService.createHtmlOutput(html).setTitle('Iris').addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
