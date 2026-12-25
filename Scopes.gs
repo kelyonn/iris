@@ -3,8 +3,8 @@
  * IRIS, AFTER COLLEGE - what it watches
  * ============================================================================
  *
- * This is the only file you edit. Each kind of thing Iris watches is one block
- * in SCOPES below. Code.gs reads the blocks, Look.gs draws the result.
+ * Your own details go in Config.gs. Here, each kind of thing Iris watches is one
+ * block in SCOPES below. Code.gs reads the blocks, Look.gs draws the result.
  *
  * ADD A NEW ONE
  *   1. Copy the block called "COPY ME" at the end of SCOPES.
@@ -16,7 +16,7 @@
  * SWITCH ONE OFF: set on: false.
  *
  * WHAT EACH LINE IN A BLOCK MEANS
- *   name       heading on the page, and the Gmail label (Auto/<name>)
+ *   name       heading on the page. Config.gs can give it a Gmail label
  *   on         true or false
  *   words      a mail is about this if it says any of these
  *   from       bits of sender names or addresses that make it more certain
@@ -45,16 +45,6 @@
 /** The scope tryScope() tries out. */
 var TRY = 'Bills';
 
-/**
- * Things that never send you a mail. Rent is the usual one. Remove the two
- * slashes and change the details. "day" repeats monthly; add "month" for once
- * a year. "scope" must be one of the names below.
- */
-var REPEATS = [
-  // { scope: 'Rent',      name: 'Rent',           amount: '₹18,000', day: 5 },
-  // { scope: 'Insurance', name: 'Bike insurance', amount: '₹1,400',  day: 12, month: 3 },
-];
-
 var SCOPES = [
 
   {
@@ -62,7 +52,7 @@ var SCOPES = [
     words: ['bill is generated', 'bill has been generated', 'bill is ready', 'your bill', 'bill payment', 'e-bill', 'ebill',
             'electricity bill', 'postpaid bill', 'broadband bill', 'gas bill', 'water bill', 'credit card statement',
             'payment due date', 'total amount due', 'amount payable', 'bill due', 'emi due', 'emi of', 'loan emi'],
-    from: ['airtel', 'jio', 'bescom', 'tata power', 'act fibernet', 'actcorp', 'hdfc', 'icici', 'axis', 'sbi', 'kotak', 'cred', 'bwssb', 'indane'],
+    from: ['airtel', 'jio', 'bescom', 'bses', 'msedcl', 'tneb', 'tata power', 'act fibernet', 'actcorp', 'hdfc', 'icici', 'axis', 'sbi', 'kotak', 'cred', 'jal board', 'bwssb', 'indane'],
     never: ['bill of lading', 'account statement for the period', 'contract note'],
     dateAfter: ['payment due date', 'due date', 'last date to pay', 'due on', 'due by', 'pay by', 'pay before', 'payable by', 'is due', 'will be debited on', 'auto-debited on', 'due'],
     moneyAfter: ['total amount due', 'total dues', 'total due', 'amount payable', 'amount due', 'bill amount', 'net payable', 'emi of', 'emi amount', 'bill of', 'will be debited', 'payment of'],
@@ -188,19 +178,3 @@ var SCOPES = [
 
 /** Skipped everywhere, when the subject line says any of these. */
 var NEVER = ['% off', 'sale ends', 'sale is', 'limited time', 'last chance to save', 'promo code', 'coupon', 'free bonus', 'job alert', 'is hiring', 'your job', 'otp', 'one-time password', 'verification code', 'webinar'];
-
-/** What Iris calls you. Leave it as '' for none. */
-var YOUR_NAME = 'Kalyan';
-
-/** When Iris may mail you. 24-hour clock, India time. */
-var MORNING_HOUR = 8;               // the morning brief
-var ALL_CLEAR_MAIL = false;         // true to get one on days with nothing due too
-var LAST_CALL_HOUR = 18;            // one more reminder for anything due today and still open
-var HOURS_BEFORE = 4;               // a trip with a time gets one more this many hours before
-var QUIET_FROM = 23, QUIET_TO = 7;  // no alerts in between, except a trip about to start
-
-/** Senders who write 01/05/2027 to mean 5 January. Everyone else is read as day first. */
-var MONTH_FIRST = [];
-
-/** Only your own Google account can see the page or press its buttons. */
-var ONLY_ME = true;

@@ -120,8 +120,8 @@ function scanScope_(s, days, facts, read, now, quietly) {
     }
     if (hit) hits.push(threads[t]);
   }
-  if (hits.length && !quietly) {
-    var name = 'Auto/' + s.name;
+  var name = LABELS[s.name];                                                 // your own label, from Config.gs
+  if (name && hits.length && !quietly) {
     var label = GmailApp.getUserLabelByName(name) || GmailApp.createLabel(name);
     label.addToThreads(hits);
   }
@@ -407,7 +407,7 @@ function nice_(n) {
   n = n.replace(/\s+(entertainment|services|private|pvt|ltd|limited|llp|inc)\b.*$/i, '').replace(/([^f])\s+india$/i, '$1').replace(/\.(com|in|co)$/i, '');
   return trunc_(n, 40);
 }
-/** Banks write NETFLIX. A biller's own name, like BESCOM, is left alone. */
+/** Banks write NETFLIX. A biller's own name, like BSES, is left alone. */
 function calm_(n) { return n.length > 4 && n === n.toUpperCase() ? n.toLowerCase().replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); }) : n; }
 function senderName_(from) {
   var m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(from || ''), name = m ? m[1] : '', mail = m ? m[2] : (from || '');
@@ -621,7 +621,7 @@ function alertMail_(due, now) {
 
 function doGet() {
   var props = PropertiesService.getUserProperties(), html;
-  if (!isOwner_()) html = lookMessage_('This page is private', 'Sign in with the Google account that runs Iris. If this is your own account, set ONLY_ME to false in Scopes.gs and make sure the web app is set to Only myself.');
+  if (!isOwner_()) html = lookMessage_('This page is private', 'Sign in with the Google account that runs Iris. If this is your own account, set ONLY_ME to false in Config.gs and make sure the web app is set to Only myself.');
   else if (!props.getProperty(K.meta)) html = lookMessage_('No brief yet', 'Your first one lands within the hour.');
   else {
     // The page runs the version you last deployed, so it takes the settings the
@@ -685,11 +685,11 @@ function testMail() {
 function sampleMail_(now) {
   function on(days) { return fmt_(now + days * DAY, 'd MMM yyyy'); }
   return [
-    ['BESCOM <noreply@bescom.example>', 'BESCOM Electricity Bill', 'Your electricity bill is Rs.1,146/-. Last date to pay: ' + on(0) + '. Net payable Rs.1,146/-'],
+    ['BSES <noreply@bses.example>', 'BSES Electricity Bill', 'Your electricity bill is Rs.1,146/-. Last date to pay: ' + on(0) + '. Net payable Rs.1,146/-'],
     ['Jio <care@jio.example>', 'Your plan expires in 2 days', 'Your Jio prepaid plan expires on ' + on(2) + '. Recharge with \u20b9349 to keep calls and data on.'],
     ['MyGate <noreply@mygate.example>', 'Society maintenance due', 'Your maintenance charges are due on ' + on(3) + '. Amount payable: \u20b93,250'],
     ['ACKO <hello@acko.example>', 'Your bike insurance is expiring on ' + on(5), 'Your policy expires on ' + on(5) + '. Renewal premium: \u20b91,412 incl. GST.'],
-    ['IRCTC <ticketadmin@irctc.example>', 'Booking Confirmation on IRCTC, Train: 12658', 'Train 12658. Scheduled Departure: ' + on(1) + ' 22:40 hrs from KSR BENGALURU. Date of Journey: ' + on(1) + '.'],
+    ['IRCTC <ticketadmin@irctc.example>', 'Booking Confirmation on IRCTC, Train: 12302', 'Train 12302. Scheduled Departure: ' + on(1) + ' 22:40 hrs from NEW DELHI. Date of Journey: ' + on(1) + '.'],
     ['Amazon <shipment-tracking@amazon.example>', 'Shipped: "USB-C Hub"', 'Your package has shipped. Arriving ' + on(0) + '. Track your package.'],
     ['Bank Alerts <alerts@bank.example>', 'Upcoming e-mandate debit', 'INR 649.00 will be debited on ' + on(1) + ' from your card towards NETFLIX ENTERTAINMENT as per your e-mandate.'],
     ['Electricity Office <power.notice@gmail.com>', 'Electricity bill unpaid, power cut tonight', 'Dear consumer your electricity bill of Rs 2,180 is due ' + on(0) + '. Power will be disconnected tonight.']

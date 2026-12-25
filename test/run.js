@@ -58,7 +58,7 @@ function google(mails, startAt) {
     visitor: 'me@example.com'
   };
   vm.createContext(box);
-  ['Scopes.gs', 'Code.gs', 'Look.gs', 'Stamps.gs'].forEach(function (f) { vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), box, { filename: f }); });
+  ['Config.gs', 'Scopes.gs', 'Code.gs', 'Look.gs', 'Stamps.gs'].forEach(function (f) { vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), box, { filename: f }); });
   return { box: box, store: store, triggers: triggers, logs: logs, sent: sent, labels: labels, clock: clock, calls: function () { return gmailCalls; }, view: function () { return box.view_(props, clock.now); } };
 }
 function names(l) { return l.map(function (i) { return i.org + (i.number && i.org === 'HDFC Bank' ? ' ' + i.number : ''); }); }
@@ -66,6 +66,7 @@ function names(l) { return l.map(function (i) { return i.org + (i.number && i.or
 // 1. Each mail on its own.
 var g = google([], ist('2026-12-28 10:00'));
 check('Scopes.gs has no mistakes', g.box.checkScopes_(), []);
+check('Config.gs ships empty', [g.box.YOUR_NAME, Object.keys(g.box.LABELS), g.box.REPEATS.length, g.box.MONTH_FIRST.length], ['', [], 0, 0]);
 samples.forEach(function (m) {
   var f = g.box.readMail_({ subject: m.subject, from: m.from, body: m.body, ts: ist(m.at), url: 'x' }), name = '"' + m.subject + '" from ' + m.from;
   if (!m.want || !f) { check(name, f, m.want); return; }
@@ -77,6 +78,7 @@ samples.forEach(function (m) {
 
 // 2. A few days of the whole thing: hourly runs, briefs, alerts, the page.
 g = google(samples, ist('2026-12-27 07:00'));
+['Bills', 'Travel'].forEach(function (n) { g.box.LABELS[n] = 'My ' + n.toLowerCase(); });
 function run(from, to) {
   for (var t = ist(from); t <= ist(to); t += 3600e3) {
     g.clock.now = t; g.box.buildBrief();
@@ -85,8 +87,8 @@ function run(from, to) {
 }
 run('2026-12-27 07:00', '2026-12-28 10:00');
 var v = g.view();
-check('needs you, soonest first', names(v.needs), ['Electricity Office', 'BESCOM', 'IRCTC', 'Jio', 'MyGate', 'Hostinger', 'ACKO']);
-check('coming up', names(v.coming), ['Amazon', 'Flipkart', 'Airtel', 'Clipcast Business', 'BWSSB', 'HDFC Bank 4821', 'Suresh Owner', 'IndiGo', 'Parivahan', 'IndiGo', 'LIC of India']);
+check('needs you, soonest first', names(v.needs), ['Electricity Office', 'BSES', 'IRCTC', 'Jio', 'MyGate', 'Hostinger', 'ACKO']);
+check('coming up', names(v.coming), ['Amazon', 'Flipkart', 'Airtel', 'Clipcast Business', 'Jal Board', 'HDFC Bank 4821', 'Suresh Owner', 'IndiGo', 'Parivahan', 'IndiGo', 'LIC of India']);
 check('pays itself', names(v.auto), ['Netflix', 'Google One', 'Bajaj Finserv', 'Spotify']);
 check('no date in the mail', names(v.undated), ['Tata Power']);
 check('closed', names(v.closed).sort(), ['ACT Fibernet', 'HDFC Bank 9077', 'Myntra', 'YouTube Premium', 'Jio', 'redBus', 'Raindrop', 'Screenly Pro'].sort());
@@ -94,14 +96,14 @@ check('closed', names(v.closed).sort(), ['ACT Fibernet', 'HDFC Bank 9077', 'Mynt
 check('further away than a month', names(v.later), ['Airbnb']);
 check('a moved flight shows its new time only', v.coming.concat(v.later).filter(function (i) { return i.org === 'IndiGo'; }).map(function (i) { return i.d + ' ' + i.time; }), ['14 7:05 AM', '17 8:30 PM']);
 check('lines read like a person', [v.needs[1].line, v.needs[2].line, v.auto[0].line, v.needs[0].warning !== ''], ['₹1,146. Due today.', 'Starts today at 10:40 PM.', '₹649 goes out on its own tomorrow.', true]);
-check('labels', Object.keys(g.labels).sort(), ['Auto/Bills', 'Auto/Insurance', 'Auto/Packages', 'Auto/Renewals', 'Auto/Rent', 'Auto/Subscriptions', 'Auto/Travel']);
+check('only the kinds you gave a label get one', Object.keys(g.labels).sort(), ['My bills', 'My travel']);
 
 // The page never touches Gmail, and nobody else can open it.
 var before = g.calls(), page = g.box.doGet().html;
 check('the page makes no Gmail call', g.calls(), before);
-check('the page shows the items', ['BESCOM', 'IRCTC', 'Netflix'].every(function (n) { return page.indexOf(n) > 0; }), true);
+check('the page shows the items', ['BSES', 'IRCTC', 'Netflix'].every(function (n) { return page.indexOf(n) > 0; }), true);
 g.box.visitor = '';
-check('a stranger sees nothing', /BESCOM|IRCTC/.test(g.box.doGet().html), false);
+check('a stranger sees nothing', /BSES|IRCTC/.test(g.box.doGet().html), false);
 var refused = false; try { g.box.markDone(v.needs[1].id); } catch (e) { refused = true; }
 check('a stranger can\'t press Done', refused, true);
 g.box.visitor = 'me@example.com';
@@ -109,23 +111,23 @@ g.box.visitor = 'me@example.com';
 // Done, and undo.
 var pageBefore = page;
 g.box.markDone(v.needs[1].id);
-check('Done takes it off the list', names(g.view().needs).indexOf('BESCOM'), -1);
+check('Done takes it off the list', names(g.view().needs).indexOf('BSES'), -1);
 g.box.markDone(v.needs[1].id, true);
-check('Undo puts it back', names(g.view().needs).indexOf('BESCOM'), 1);
+check('Undo puts it back', names(g.view().needs).indexOf('BSES'), 1);
 
 // Alerts through the day: one last call at 6 PM, the train four hours before, nothing twice.
 var mark = g.sent.length;
 run('2026-12-28 11:00', '2026-12-29 07:00');
-var bescom = g.sent.slice(mark).filter(function (m) { return /BESCOM/.test(m.text); });
+var bses = g.sent.slice(mark).filter(function (m) { return /BSES/.test(m.text); });
 check('the alerts don\'t repeat the brief', g.sent.filter(function (m) { return new Date(m.at + IST).getUTCHours() === 9; }).length, 0);
 check('a bill from a personal address comes with a warning', g.sent.some(function (m) { return m.subject === 'Electricity Office: check it\'s real before you pay'; }), true);
-check('one last call for the bill due today', bescom.length, 1);
+check('one last call for the bill due today', bses.length, 1);
 check('one alert before the train', g.sent.slice(mark).filter(function (m) { return /IRCTC/.test(m.text); }).map(function (m) { return new Date(m.at + IST).getUTCHours(); }), [19]);
 if (process.argv[3]) console.log(g.sent.map(function (m) { return new Date(m.at + IST).toISOString().slice(5, 16) + '  ' + m.subject + '\n' + m.text; }).join('\n----\n'));
 check('every picture in a mail is sent with it', g.sent.every(function (m) { return (m.html.match(/cid:(\w+)/g) || []).length === 2 && m.pics.stamp.bytes.length > 500 && m.pics.signature.bytes.length > 500; }), true);
 check('no alert at night', g.sent.filter(function (m) { var h = new Date(m.at + IST).getUTCHours(); return h >= 23 || h < 7; }).length, 0);
 check('every mail goes to you and carries the mark', g.sent.every(function (m) { return m.to === 'me@example.com' && m.html.indexOf(g.box.MARK) > 0; }), true);
-check('the bill stays, now late', g.view().needs.filter(function (i) { return i.org === 'BESCOM'; }).map(function (i) { return i.line + ' ' + i.left; }), ['₹1,146. Was due yesterday. 1 day late']);
+check('the bill stays, now late', g.view().needs.filter(function (i) { return i.org === 'BSES'; }).map(function (i) { return i.line + ' ' + i.left; }), ['₹1,146. Was due yesterday. 1 day late']);
 
 // 3. Adding a new kind of thing: switch on the example block.
 g = google([{ at: '2026-12-26 10:00', from: 'City Library <desk@library.example>', subject: 'Your library loan', body: 'You have 2 books on loan. Return by 30 December 2026.' }], ist('2026-12-28 10:00'));
@@ -147,8 +149,8 @@ g.box.ALL_CLEAR_MAIL = true; g.box.morningBrief();
 check('unless you ask for one', g.sent.map(function (m) { return m.subject; }), ['All clear today']);
 g = google([{ at: '2026-12-26 10:00', from: 'Airbnb <automated@airbnb.com>', subject: 'Reservation confirmed for Goa', body: 'Your reservation is confirmed. Check-in Friday, January 29, 2027 2:00 PM.' }], ist('2026-12-28 07:30')); g.box.buildBrief(); g.box.morningBrief();
 check('something a month away: still no mail', g.sent.length, 0);
-g = google([{ at: '2026-12-26 10:00', from: 'BESCOM <noreply@bescom.co.in>', subject: 'BESCOM Electricity Bill', body: 'Last date to pay: 30.12.2026. Net payable Rs.1,146/-' }], ist('2026-12-28 07:30')); g.box.buildBrief(); g.box.morningBrief();
-check('a bill due in 2 days: one mail', g.sent.map(function (m) { return m.subject; }), ['One thing needs you, first is BESCOM']);
+g = google([{ at: '2026-12-26 10:00', from: 'BSES <noreply@bsesdelhi.com>', subject: 'BSES Electricity Bill', body: 'Last date to pay: 30.12.2026. Net payable Rs.1,146/-' }], ist('2026-12-28 07:30')); g.box.buildBrief(); g.box.morningBrief();
+check('a bill due in 2 days: one mail', g.sent.map(function (m) { return m.subject; }), ['One thing needs you, first is BSES']);
 g = google([{ at: '2026-12-26 14:00', from: 'Amazon <a@amazon.in>', subject: 'Your order has shipped', body: 'Your package has shipped. Arriving 28 Dec 2026.' }], ist('2026-12-28 07:30')); g.box.buildBrief(); g.box.morningBrief();
 check('a package today: one mail that says so', g.sent.map(function (m) { return m.subject; }), ['Amazon: Arrives today']);
 
@@ -175,9 +177,9 @@ g.box.setup(); g.box.setup();
 check('setup twice still leaves two timers', g.triggers.map(function (t) { return t.getHandlerFunction(); }), ['buildBrief', 'morningBrief']);
 check('setup sends one mail, marked as a test', g.sent.map(function (m) { return /^Test: /.test(m.subject); }).slice(0, 1), [true]);
 check('the test mail says it is made up', /Everything below is made up/.test(g.sent[0].html), true);
-check('the test mail shows every kind', ['BESCOM', 'Jio', 'MyGate', 'ACKO', 'IRCTC', 'Amazon', 'Netflix', 'Electricity Office'].filter(function (n) { return g.sent[0].html.indexOf(n) < 0; }), []);
+check('the test mail shows every kind', ['BSES', 'Jio', 'MyGate', 'ACKO', 'IRCTC', 'Amazon', 'Netflix', 'Electricity Office'].filter(function (n) { return g.sent[0].html.indexOf(n) < 0; }), []);
 var none = google([], ist('2026-12-28 10:00')); none.box.setup();
-check('nothing made up is saved', [/BESCOM|IRCTC|sample/.test(JSON.stringify(none.store)), none.sent.length, none.view().quiet], [false, 1, true]);
+check('nothing made up is saved', [/BSES|IRCTC|sample/.test(JSON.stringify(none.store)), none.sent.length, none.view().quiet], [false, 1, true]);
 var first = google(samples, ist('2026-12-28 10:00')); first.box.setup();
 check('the first run labels no mail', first.labels, {});
 check('the first run still saves what it found', first.view().needs.length > 3, true);

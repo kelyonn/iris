@@ -11,6 +11,7 @@
   <sub>
     <a href="#what-it-watches">WHAT IT WATCHES</a> &nbsp;·&nbsp;
     <a href="#switch-it-on">SWITCH IT ON</a> &nbsp;·&nbsp;
+    <a href="#make-it-yours">MAKE IT YOURS</a> &nbsp;·&nbsp;
     <a href="#add-something-new">ADD SOMETHING NEW</a> &nbsp;·&nbsp;
     <a href="#how-it-works">HOW IT WORKS</a> &nbsp;·&nbsp;
     <a href="#privacy">PRIVACY</a>
@@ -33,16 +34,20 @@ The college version lives on [`main`](https://github.com/kelyonn/iris/tree/main)
 | **Travel** | flights, trains, buses, stays, changed times, return legs | it's cancelled or it has started |
 | **Packages** | arrival dates, cash on delivery amounts | it's delivered, cancelled or returned |
 
-Anything can also be closed with **Done** on the page. Each kind gets its own Gmail label, like `Auto/Bills`.
+Anything can also be closed with **Done** on the page. Mail it recognises can get a Gmail label of your own.
 
 **When it writes to you:** a brief at 8 AM on days when something is due, one alert when something new turns urgent, one last call at 6 PM for anything still open that day, and one four hours before a trip. Nothing between 11 PM and 7 AM, except a trip about to start.
 
 ## Switch it on
 
 1. At [script.google.com](https://script.google.com), make a new project called **Iris After college**.
-2. Add four script files named `Scopes`, `Code`, `Look` and `Stamps`, and paste in the files of the same name. In Project Settings, show the manifest and paste in `appsscript.json`.
+2. Add five script files named `Config`, `Scopes`, `Code`, `Look` and `Stamps`, and paste in the files of the same name. In Project Settings, show the manifest and paste in `appsscript.json`.
 3. Run `setup` once and approve Google's access screen. It turns the timers on, reads your mail once and sends you a test letter full of made-up things. Run `testMail` any time to see another.
 4. **Deploy → New deployment → Web app.** Execute as **Me**, access **Only myself**. Bookmark the link.
+
+## Make it yours
+
+[`Config.gs`](Config.gs) ships empty. Use the code and the design as you like, and bring your own details: your name, your Gmail labels, things like rent that never send a mail, and when it may write. Nothing in it is required.
 
 ## Add something new
 
@@ -62,7 +67,7 @@ Everything Iris watches is one block in [`Scopes.gs`](Scopes.gs). To add one:
 }
 ```
 
-For something that never sends a mail, like rent to a landlord, add a line to `REPEATS` in the same file. If Iris picks up the wrong mail, add a phrase from it to that block's `never`.
+For something that never sends a mail, like rent to a landlord, add a line to `REPEATS` in `Config.gs`. If Iris picks up the wrong mail, add a phrase from it to that block's `never`.
 
 ## How it works
 
@@ -70,7 +75,8 @@ For something that never sends a mail, like rent to a landlord, add a line to `R
 
 | File | What it's for |
 |---|---|
-| `Scopes.gs` | what to watch. The one you edit |
+| `Config.gs` | your details. Ships empty |
+| `Scopes.gs` | what to watch, one block for each kind |
 | `Code.gs` | the engine |
 | `Look.gs` | the page and the mails, written as a letter. Swap it to change the design |
 | `Stamps.gs` | the small pictures in the mails, made by `tools/make-stamps.mjs` |
@@ -80,4 +86,4 @@ It goes by plain rules, so it can miss a mail that words things its own way. A b
 
 ## Privacy
 
-It runs in your own Google account and calls no other service. The page opens for you alone. Iris never shows a payment link, only the mail itself, and it warns you when a bill comes from a personal address.
+It runs in your own Google account and calls no other service. The page opens for you alone. Iris never shows a payment link, only the mail itself, and it warns you when a bill comes from a personal address. Your copy of `Config.gs` holds personal details, so keep it out of public repos.
