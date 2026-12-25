@@ -110,6 +110,7 @@ module.exports = [
   { at: '2026-12-26 10:00', from: 'Broker <no-reply@broker.example>', subject: 'Weekly account statement 2026-12-14 - 2026-12-19', body: 'The account statement for the period 2026-12-14 - 2026-12-19 is attached.', want: null },
   { at: '2026-12-26 10:00', from: 'Newsletter <hi@letter.example>', subject: 'Confirm your subscription to Design Weekly', body: 'Confirm your subscription. The link works until tomorrow.', want: null },
   { at: '2026-12-26 10:00', from: 'IndiGo <offers@goindigo.in>', subject: 'Fares starting ₹1,499', body: 'Book your flight by 31 Dec 2026 for a departure date between 15 Jan and 30 Mar.', want: null },
+  { at: '2026-12-26 10:00', from: 'Rest Club <hello@restclub.example>', subject: 'Something arrived for you, open it', body: 'NOTICE. BILL DUE SUN 03.01.2027. Your annual energy bill is here. Amount payable: one good nap.', want: null },
   { at: '2026-12-26 10:00', from: 'Swiggy <noreply@swiggy.in>', subject: 'Your Swiggy order was delivered', body: 'Your order was delivered at 9:10 PM. Rate it.', want: null },
   { at: '2026-12-26 10:00', from: 'HDFC Bank InstaAlerts <alerts@hdfcbank.net>', subject: 'OTP for your transaction', body: '482913 is the OTP. Total amount due 1,200.00', want: null },
   { at: '2026-12-26 10:00', from: 'Placement Cell <placements@college.example>', subject: 'Campus drive registration', body: 'Register by 29 December 2026. Report to the seminar hall at 9:00 AM. Your resume is due on the portal.', want: null },

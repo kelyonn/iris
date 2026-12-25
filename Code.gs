@@ -198,6 +198,7 @@ function readMail_(raw) {
   if (!pick.words && !closed) return null;                                   // only looked like a receipt
   if (!dates.length && !closed && !(s.undated && pick.inSubject)) return null; // nothing to tell you
   var f = { s: s.name, n: nameOf_(s, subject, body, raw.from), id: idOf_(s, subject, body), w: closed ? [] : dates, a: amountFor_(s, text), ts: raw.ts, u: raw.url, j: trunc_(subject, 90) };
+  if (s.strict && !closed && !f.a && !pick.inSubject) return null;            // a newsletter having fun with the word "bill"
   if (closed) { f.c = closed; f.h = squash_(subject + body.slice(0, 260)).slice(0, 220); if (!pick.words) f.q = 1; }
   else {
     if (f.a && !/[1-9]/.test(f.a)) { f.c = 'Nothing to pay'; f.w = []; }

@@ -35,6 +35,8 @@
  *   act        false if there is nothing to do, only something to know
  *   many       true if one mail can hold several dates (a return flight)
  *   undated    true to still show it when the mail has no date in it
+ *   strict     true to skip a mail with no amount in it, unless its subject
+ *              says one of the words. Keeps out newsletters that joke about bills
  *
  * Capital letters, extra spaces and hyphens don't matter in any list.
  * ============================================================================
@@ -69,7 +71,7 @@ var SCOPES = [
       'Paid': ['payment received', 'received your payment', 'received a payment', 'payment successful', 'payment was successful', 'paid successfully', 'successfully paid', 'thank you for your payment', 'bill paid']
     },
     paysItself: ['will be auto-debited', 'will be debited', 'autopay is active', 'will be automatically paid', 'autopay is set'],
-    says: 'Due', said: 'Was due', warn: 4, keep: 10, lookBack: 45, undated: true
+    says: 'Due', said: 'Was due', warn: 4, keep: 10, lookBack: 45, undated: true, strict: true
   },
 
   {
